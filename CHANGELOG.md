@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.1.0 - 2026-12-14
+
 ### Changed
 
 - Session 改为只增的检索工作区：后一次 Search 或 Continue 不再清掉之前写入的候选，同一计划中的多个 search 节点可以共用 Session，`map_fetch` 不再以 `fetch ref is not present in the selected session` 拒绝前一个节点的对象。请求、来源游标和来源状态仍属于最近一次 Search

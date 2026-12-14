@@ -1,7 +1,7 @@
 FROM golang:1.26-alpine3.24 AS build
 WORKDIR /src
 COPY . .
-ARG VERSION=1.0.3
+ARG VERSION=1.1.0
 ARG COMMIT=dev
 ARG BUILT_AT=unknown
 RUN go test ./... && CGO_ENABLED=0 go build -buildvcs=false -trimpath \

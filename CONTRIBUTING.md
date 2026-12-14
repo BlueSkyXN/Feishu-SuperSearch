@@ -68,7 +68,7 @@ make coverage
 需要验证跨平台发布包时：
 
 ```bash
-make package VERSION=1.0.3
+make package VERSION=1.1.0
 ```
 
 ## 代码边界
