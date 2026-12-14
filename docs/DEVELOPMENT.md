@@ -229,5 +229,5 @@ make http-smoke
 发布相关变更再执行：
 
 ```bash
-make package VERSION=1.0.3
+make package VERSION=1.1.0
 ```

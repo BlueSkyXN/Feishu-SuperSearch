@@ -29,7 +29,7 @@ import (
 )
 
 var (
-	version = "1.0.3"
+	version = "1.1.0"
 	commit  = "dev"
 	builtAt = "unknown"
 )
