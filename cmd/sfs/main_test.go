@@ -45,6 +45,27 @@ func TestCLIResearchShallowAndFilterCoverage(t *testing.T) {
 	}
 }
 
+func TestWorkflowCLIShowsRelatedSourceAndAvailableEvidence(t *testing.T) {
+	t.Setenv("SFS_STORAGE_TYPE", "memory")
+	for _, command := range []string{"research", "ask"} {
+		for _, limit := range []string{"1", "2"} {
+			var out, ew bytes.Buffer
+			err := run(t.Context(), []string{"--config", "../../config.demo.json", command, "评审会", "--sources", "meetings,minutes", "--fetch-top", "1", "--fetch-related", "1", "--max-fetches", limit}, &out, &ew)
+			text := out.String()
+			if err != nil || !strings.Contains(text, "A 项目上线评审会 → 妙记摘要") || !strings.Contains(text, "读取 "+limit+" 个对象") {
+				t.Fatalf("%s: %v %s", command, err, text)
+			}
+			if limit == "2" {
+				if !strings.Contains(text, "负责人：张三") || !strings.Contains(text, "3 条证据") || strings.Contains(text, "assignee=") {
+					t.Fatalf("missing readable action items: %s", text)
+				}
+			} else if !strings.Contains(text, "未读到") || strings.Contains(text, "最终决策由张三确认") {
+				t.Fatalf("partial result claimed a missing decision: %s", text)
+			}
+		}
+	}
+}
+
 func TestWorkflowCLISharesSearchFiltersAndLimits(t *testing.T) {
 	t.Setenv("SFS_STORAGE_TYPE", "memory")
 	for _, command := range []string{"research", "ask"} {

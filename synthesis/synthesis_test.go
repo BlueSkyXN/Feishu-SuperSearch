@@ -94,6 +94,24 @@ func TestMinuteChapterEvidenceIsDistinctFromTranscript(t *testing.T) {
 	}
 }
 
+func TestTodoEvidenceSeparatesQuotedTextAndStructuredFields(t *testing.T) {
+	a := kernel.Artifact{Ref: kernel.ObjectRef{Kind: kernel.KindMinute, NativeID: "fixture"}, Summary: &kernel.NativeSummary{Todos: []map[string]any{
+		{"text": "完成回归", "assignee": "李四", "completed": false},
+		{"title": "更新上线清单", "due": "周五", "completed": true},
+		{"text": "补充资料", "assignee": "王五"},
+		{"completed": false},
+	}}}
+	e := ExtractEvidence("回归", ArtifactPack{Artifacts: []kernel.Artifact{a}}).Evidence
+	if len(e) != 3 || e[0].Quote != "完成回归" || e[0].Text != "完成回归（负责人：李四，未完成）" || e[1].Quote != "更新上线清单" || e[1].Text != "更新上线清单（截止：周五，已完成）" || e[2].Text != "补充资料（负责人：王五）" {
+		t.Fatalf("mixed metadata with quotes or inferred completion: %+v", e)
+	}
+	old := e[0]
+	old.Text = "text=完成回归, assignee=李四, completed=false"
+	if e[0].ID != stableEvidenceID(old) {
+		t.Fatal("display formatting changed the existing source ID")
+	}
+}
+
 func TestNativeMinuteTodosKeepContentOwnersAndOriginalPosition(t *testing.T) {
 	a := kernel.Artifact{Ref: kernel.ObjectRef{Kind: kernel.KindMinute, NativeID: "obc_example"}, Summary: &kernel.NativeSummary{Todos: []map[string]any{
 		{"content": "检查回归结果", "assignees": []string{"张三", "李四"}},

@@ -642,6 +642,7 @@ func cmdResearch(ctx context.Context, a *appcore.App, id kernel.Identity, format
 		} else {
 			fmt.Fprintf(w, "Planner: %s  Session: %s\nCandidates: %d  Artifacts: %d  Evidence: %d  Partial: %v\n\n%s\n", result.Planner, result.PlanResult.SessionID, len(result.CandidatePack.Candidates), len(result.ArtifactPack.Artifacts), len(result.EvidencePack.Evidence), result.PlanResult.Partial, result.Summary)
 		}
+		printRelatedReads(w, result)
 		for _, warning := range result.Warnings {
 			fmt.Fprintf(w, "Warning: %s\n", warning)
 		}
@@ -668,12 +669,45 @@ func cmdAsk(ctx context.Context, a *appcore.App, id kernel.Identity, format stri
 			}
 			fmt.Fprintln(w)
 		}
+		printRelatedReads(w, result.Research)
 		for _, warning := range result.Warnings {
 			fmt.Fprintf(w, "Warning: %s\n", warning)
 		}
 		return nil
 	}
 	return clicore.PrintJSON(w, result, format != "ndjson")
+}
+
+func printRelatedReads(w io.Writer, r research.Result) {
+	if len(r.ArtifactPack.RelatedReads) == 0 {
+		return
+	}
+	titles := make(map[string]string)
+	for _, c := range r.CandidatePack.Candidates {
+		titles[c.Ref.CanonicalID] = strings.Join(strings.Fields(c.Title), " ")
+	}
+	counts := make(map[string]int)
+	for _, ev := range r.EvidencePack.Evidence {
+		counts[ev.SourceRef.CanonicalID]++
+	}
+	for _, read := range r.ArtifactPack.RelatedReads {
+		title := titles[read.FromID]
+		if title == "" {
+			title = read.FromID
+		}
+		target := "文档正文"
+		if read.Relation == "meeting.has_minute" {
+			target = "妙记摘要"
+		}
+		status := fmt.Sprintf("%d 条证据", counts[read.ToID])
+		if read.Error != nil {
+			status = "未读到"
+		} else if read.Cached {
+			status += "，来自缓存"
+		}
+		fmt.Fprintf(w, "\n关联补读：%s → %s（%s）", title, target, status)
+	}
+	fmt.Fprintf(w, "\n本次检索调用后端 %d 次，读取 %d 个对象。\n", r.PlanResult.Budget.CallsUsed, r.PlanResult.Budget.FetchesUsed)
 }
 
 func parseResearchCommand(a *appcore.App, id kernel.Identity, name string, args []string, ew io.Writer) (planner.UserRequest, planner.Planner, error) {

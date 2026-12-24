@@ -102,7 +102,16 @@ collect:
 		}
 		if read.Error != nil {
 			partial = true
-			warnings = append(warnings, fmt.Sprintf("补读 %s 失败：%s", read.ToID, read.Error.Message))
+			reason := read.Error.Message
+			switch read.Error.Type {
+			case kernel.ErrBudgetExhausted:
+				reason = "检索预算已用完，可减少初次读取数量或调整预算后重试"
+			case kernel.ErrMissingScope:
+				reason = "当前身份缺少所需的读取权限"
+			case kernel.ErrDeadlineExceeded:
+				reason = "检索超时，可减少读取数量后重试"
+			}
+			warnings = append(warnings, fmt.Sprintf("补读 %s 失败：%s", read.ToID, reason))
 		}
 	}
 	if err != nil && len(batch.Items) > 0 && !batch.Partial {

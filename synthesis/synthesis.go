@@ -89,7 +89,9 @@ func ExtractEvidence(query string, pack ArtifactPack) EvidencePack {
 		if e.Quote == "" {
 			e.Quote = e.Text
 		}
-		e.ID = stableEvidenceID(e)
+		if e.ID == "" {
+			e.ID = stableEvidenceID(e)
+		}
 		if seen[e.ID] {
 			return
 		}
@@ -171,26 +173,50 @@ func summaryTodos(a kernel.Artifact) []Evidence {
 	}
 	var out []Evidence
 	for i, t := range a.Summary.Todos {
-		// 飞书原生待办的负责人是单独的字段。引文只包含原文，序号对应源数组的位置。
-		quote, _ := t["content"].(string)
-		text := strings.TrimSpace(quote)
-		if text != "" {
-			if owners := todoOwners(t["assignees"]); len(owners) != 0 {
-				text += "（负责人：" + strings.Join(owners, "、") + "）"
+		e := Evidence{Kind: "todo", ClaimType: "action_item", SourceRef: a.Ref, Projection: kernel.ProjectionSummary, SourceSpan: SourceSpan{ChunkID: fmt.Sprintf("todo_%d", i+1)}, Confidence: .9, URL: a.Ref.URL}
+		// 引文只取源字段，序号对应源数组的位置。
+		e.Quote, _ = t["content"].(string)
+		if strings.TrimSpace(e.Quote) == "" {
+			e.Quote, _ = t["text"].(string)
+			if strings.TrimSpace(e.Quote) == "" {
+				e.Quote, _ = t["title"].(string)
 			}
-		} else {
+			if strings.TrimSpace(e.Quote) == "" {
+				continue
+			}
+			// 保留已存会话中旧格式待办的证据 ID，展示文字与 ID 的计算分开。
 			var parts []string
 			for _, k := range []string{"text", "title", "assignee", "due", "completed"} {
 				if v, ok := t[k]; ok && v != nil {
 					parts = append(parts, k+"="+toString(v))
 				}
 			}
-			text = strings.Join(parts, ", ")
-			quote = text
+			e.Text = strings.Join(parts, ", ")
+			e.ID = stableEvidenceID(e)
 		}
-		if text != "" {
-			out = append(out, Evidence{Kind: "todo", ClaimType: "action_item", Text: text, Quote: quote, SourceRef: a.Ref, Projection: kernel.ProjectionSummary, SourceSpan: SourceSpan{ChunkID: fmt.Sprintf("todo_%d", i+1)}, Confidence: .9, URL: a.Ref.URL})
+		var details []string
+		owners := todoOwners(t["assignees"])
+		if len(owners) == 0 {
+			owners = todoOwners(t["assignee"])
 		}
+		if len(owners) > 0 {
+			details = append(details, "负责人："+strings.Join(owners, "、"))
+		}
+		if due, _ := t["due"].(string); strings.TrimSpace(due) != "" {
+			details = append(details, "截止："+strings.TrimSpace(due))
+		}
+		if completed, ok := t["completed"].(bool); ok {
+			state := "未完成"
+			if completed {
+				state = "已完成"
+			}
+			details = append(details, state)
+		}
+		e.Text = strings.TrimSpace(e.Quote)
+		if len(details) > 0 {
+			e.Text += "（" + strings.Join(details, "，") + "）"
+		}
+		out = append(out, e)
 	}
 	return out
 }
@@ -203,6 +229,8 @@ func todoOwners(raw any) []string {
 		}
 	}
 	switch values := raw.(type) {
+	case string:
+		add(values)
 	case []string:
 		for _, s := range values {
 			add(s)
