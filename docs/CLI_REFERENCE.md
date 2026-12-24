@@ -73,8 +73,14 @@ sfs search QUERY [参数]
 | `--per-source N` | 每来源每页条数 |
 | `--after TIME` | RFC3339、`YYYY-MM-DD`、`14d`、`2w` |
 | `--before TIME` | RFC3339 或日期 |
+| `--person-ids LIST` | 用逗号分隔 open_id。会议和妙记按参会人筛选，日程按参与人筛选，任务按负责人筛选 |
+| `--sender-ids LIST` | 消息发送人的 open_id，逗号分隔 |
+| `--chat-ids LIST` | 消息和文档搜索涉及的群 ID，逗号分隔 |
+| `--completed=true\|false` | 筛选任务完成状态。省略时不限制状态 |
 | `--doc-types LIST` | `docx,wiki,sheet` 等 |
-| `--mine` | 仅我的对象 |
+| `--folder-tokens LIST` | 限定文档文件夹，与 `--space-ids` 互斥 |
+| `--space-ids LIST` | 限定知识空间，与 `--folder-tokens` 互斥 |
+| `--mine` | 文档所有者为当前用户 |
 | `--only-title` | 仅标题匹配 |
 | `--deadline DURATION` | 总时限，例如 `8s` |
 | `--max-calls N` | 最大上游调用 |
@@ -107,6 +113,8 @@ sfs --backend mock search "A 项目为什么延期，谁做了决定" \
   }'
 ```
 
+各来源支持的条件不同。`--output json` 的 `sources[].filters.applied` 和 `ignored` 分别列出该来源使用和忽略的条件名。旧数据或未提供报告的 Provider 可能没有 `filters`。例如查某人参加的评审会，可用 `sfs search "评审" --sources meetings,minutes --person-ids ou_example`。
+
 `ndjson` 模式逐行输出 Candidate，不输出完整 Snapshot 包装：
 
 ```bash
@@ -137,13 +145,24 @@ sfs query --source SOURCE --filter JSON [参数]
 
 | 参数 | 说明 |
 |---|---|
-| `--source SOURCE` | 必填；例如 `tasks/base/sheets` |
+| `--source SOURCE` | 必填，内置 CLI 支持 `messages/tasks/base/sheets` |
 | `--filter JSON` | Provider-specific filter |
 | `--limit N` | 默认 50 |
 | `--cursor TOKEN` | 继续对象内查询 |
 | `--session ID` | 将结果写入/复用 Session |
 | `--container-id ID` | Base/Sheet 等容器 ID |
-| `--container-kind KIND` | `base_table`、`sheet` 等 |
+| `--container-kind KIND` | `chat`、`message`、`thread`、`base_table`、`sheet` 等 |
+
+用 `lark-cli` 后端读取群历史或话题回复。每次最多取 50 条，需要继续时沿用容器和过滤条件，把 `continuation.cursor` 传给下次 `query --cursor`。
+
+```bash
+sfs query --source messages --container-kind chat --container-id oc_example \
+  --filter '{"after":"2026-07-20T10:00:00+08:00","before":"2026-07-20T10:10:00+08:00","order":"asc"}' --limit 20
+sfs query --source messages --container-kind message --container-id om_example --limit 10
+sfs query --source messages --container-kind thread --container-id omt_example --filter '{"order":"asc"}'
+```
+
+时间条件只适用于 `chat`，排序用 `filter.order`，取值为 `asc` 或 `desc`。`message` 和 `thread` 读取话题，按时间找相邻聊天请使用 `chat`。
 
 任务：
 
@@ -182,6 +201,11 @@ sfs fetch --id ID [--id ID...] [参数]
 | `--source SOURCE` | 空 | 无 Session 且使用 native ID 时需要 |
 | `--kind KIND` | 空 | 无 Session 且 ID 无类型时建议提供 |
 | `--projection LIST` | `content` | `head,summary,structure,content,context,relations,attachments` |
+| `--doc-scope SCOPE` | 未指定 | 文档局部读取可选 `outline`、`keyword`、`section`、`range` |
+| `--keyword TEXT` | 空 | `keyword` 需要检索词，可用 `\|` 组合多个词 |
+| `--start-block-id ID` / `--end-block-id ID` | 空 | `section` 需要起始块，`range` 至少指定一个端点 |
+| `--context-before N` / `--context-after N` | 0 | 在命中片段前后补充相邻块，目录不支持 |
+| `--max-depth N` | 上游默认 | 非负整数，目录的标题层级或片段子树深度 |
 | `--id ID` | 无 | 可重复，也可作为位置参数 |
 
 ```bash
@@ -191,6 +215,15 @@ sfs fetch --session rs_xxx \
 ```
 
 Fetch 会合并重复对象和 Projection，并扣除 Session 中已经物化的部分。
+
+```bash
+sfs fetch --session rs_xxx --id ID1 --doc-scope outline --max-depth 3
+sfs fetch --session rs_xxx --id ID1 --doc-scope section --start-block-id blk_example
+sfs fetch --session rs_xxx --id ID1 --doc-scope keyword --keyword "延期|风险" --context-before 1
+sfs fetch --session rs_xxx --id ID1 --doc-scope range --start-block-id blk_example --end-block-id -1
+```
+
+目录默认请求 `structure`，其余范围请求 `content`，可再加 `structure`。返回的 `artifact.document` 标明范围，`chunks` 包含带块 ID 的 DocxXML。局部读取不复用或覆盖全文缓存，后端不支持时返回错误。消息或邮件的 `context` 只提供会话归属等元数据。
 
 ## 9. `expand`
 
@@ -214,6 +247,8 @@ sfs expand --session rs_xxx \
 ```
 
 ## 10. `resolve`
+
+内置后端只提供人员查找。返回的 `refs` 可能包含多名同名人员。
 
 ```bash
 sfs resolve TEXT [--source people] [--kind KIND] [--limit N]
@@ -254,12 +289,26 @@ sfs research QUERY [参数]
 |---|---:|---|
 | `--sources LIST` | Planner 决定 | 限定来源 |
 | `--fetch-top N` | 8 | Fetch 前 N 个候选 |
+| `--fetch-related N` | 0 | 深读后再补读最多 1–5 个关联妙记摘要或文档正文，只追一跳 |
+| `--deep=false` | 深读 | 仅适用于 `research`，输出候选并跳过补读。`ask` 始终深读 |
 | `--limit N` | 40 | Candidate 上限 |
 | `--deadline DURATION` | 15 秒 | 总时限 |
 | `--planner TYPE` | 配置值 | `rules/default/command/ai` |
 | `--planner-command PATH` | 空 | 外部 Planner 命令 |
 | `--planner-args-json JSON` | 空 | 外部 Planner 参数数组 |
 | `--planner-timeout DURATION` | 配置值 | Planner 时限 |
+
+`research` 和 `ask` 也接受 `search` 的时间、人员、群、文档范围和任务状态过滤条件，以及 `--max-calls`、`--pages`、`--max-fetches` 和 `--max-bytes`。例如 `--completed=false` 只在支持任务状态筛选的来源上生效，其他来源会报告未应用的条件。
+
+发生关联补读时，终端会显示原命中、补读目标、取得的证据条数，以及本次调用后端和读取对象的数量。问答里的待办可包括负责人、截止时间和已知状态；引文只摘录原始待办文字。来源没有给出完成状态时，不推断是否完成。
+
+例如，会议标题命中了关键词，决议在对应妙记中：
+
+```bash
+sfs --backend mock research "评审会" --sources meetings,minutes --fetch-top 1 --fetch-related 1
+```
+
+同时选择会议和妙记，或同时选择消息和文档，才可补读对应的关联对象。指定过滤条件时只补读本轮候选中的目标。`--max-fetches` 会限制初次读取、重排和关联补读合计消耗的名额。`--deep=false` 与正数 `--fetch-related` 不能同时使用。
 
 ```bash
 sfs --backend mock research \

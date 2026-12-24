@@ -46,7 +46,10 @@ func (e *Engine) Expand(ctx context.Context, req kernel.ExpandRequest) (kernel.R
 		return kernel.RelationBatch{}, err
 	}
 	snap := rec.Snapshot(false)
-	if known, ok := knownSessionRef(snap, req.Ref); ok {
+	if err := validateRefIdentity(req.Ref, req.Identity); err != nil {
+		return kernel.RelationBatch{}, err
+	}
+	if known, ok := indexSessionRefs(snap).lookup(req.Ref); ok {
 		req.Ref = known
 	} else if reusingSession {
 		return kernel.RelationBatch{}, &kernel.ErrorDetail{Type: kernel.ErrInvalidRequest, Message: "expand ref is not present in the selected session"}

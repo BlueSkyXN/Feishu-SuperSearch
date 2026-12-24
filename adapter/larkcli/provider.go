@@ -17,6 +17,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/internal/docfragment"
+	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/internal/messagectx"
+	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/internal/minute"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
 
@@ -29,11 +32,13 @@ type Config struct {
 }
 
 type Provider struct {
-	spec      SourceSpec
-	runner    Runner
-	cfg       Config
-	versionMu sync.RWMutex
-	version   string
+	spec                 SourceSpec
+	runner               Runner
+	cfg                  Config
+	probeMu              sync.RWMutex
+	version              string
+	selectionUnavailable bool
+	skipReactions        map[string]bool
 }
 
 func NewProviders(r Runner, cfg Config) []*Provider {
@@ -61,10 +66,29 @@ func NewProviders(r Runner, cfg Config) []*Provider {
 }
 func (p *Provider) Descriptor() kernel.ProviderDescriptor {
 	descriptor := p.spec.Descriptor
-	p.versionMu.RLock()
+	p.probeMu.RLock()
 	descriptor.Version = p.version
-	p.versionMu.RUnlock()
+	descriptor.SupportsDocumentSelection = descriptor.SupportsDocumentSelection && !p.selectionUnavailable
+	// 只有三个快捷命令都支持时才缓存这项能力，避免旧 CLI 收到未经确认的参数。
+	descriptor.SupportsSkippingReactions = p.skipReactions["+messages-search"] && p.skipReactions["+chat-messages-list"] && p.skipReactions["+threads-messages-list"]
+	p.probeMu.RUnlock()
 	return descriptor
+}
+
+// RestoreCapability 在复用 SQLite 的探测结果时恢复版本和可选能力，不额外启动 CLI。
+func (p *Provider) RestoreCapability(c kernel.ProviderCapability) {
+	if c.Descriptor.ID != p.spec.Descriptor.ID || c.Descriptor.Backend != p.spec.Descriptor.Backend {
+		return
+	}
+	p.probeMu.Lock()
+	defer p.probeMu.Unlock()
+	p.version = c.Version
+	if p.spec.Descriptor.Source == kernel.SourceDocs && c.Operations[kernel.OpFetch].Status == kernel.StatusOK {
+		p.selectionUnavailable = !c.Descriptor.SupportsDocumentSelection
+	}
+	if p.spec.Descriptor.Source == kernel.SourceMessages && c.Descriptor.SupportsSkippingReactions {
+		p.skipReactions = map[string]bool{"+messages-search": true, "+chat-messages-list": true, "+threads-messages-list": true}
+	}
 }
 func (p *Provider) Health(ctx context.Context, identity kernel.Identity) (string, error) {
 	if _, err := exec.LookPath(p.cfg.Executable); err != nil {
@@ -81,9 +105,10 @@ func (p *Provider) Health(ctx context.Context, identity kernel.Identity) (string
 	if version == "" {
 		return "", p.probeError("version probe returned no version", res)
 	}
-	p.versionMu.Lock()
+	p.probeMu.Lock()
 	p.version = version
-	p.versionMu.Unlock()
+	p.skipReactions = nil
+	p.probeMu.Unlock()
 	return version, nil
 }
 
@@ -91,9 +116,9 @@ func (p *Provider) HealthOperation(ctx context.Context, operation kernel.Operati
 	if !p.spec.Descriptor.Operations[operation] {
 		return "", &kernel.ErrorDetail{Type: kernel.ErrUnsupported, Message: fmt.Sprintf("operation %s is unsupported", operation), ProviderID: p.spec.Descriptor.ID, Source: p.spec.Descriptor.Source}
 	}
-	p.versionMu.RLock()
+	p.probeMu.RLock()
 	version := p.version
-	p.versionMu.RUnlock()
+	p.probeMu.RUnlock()
 	if version == "" {
 		var err error
 		version, err = p.Health(ctx, identity)
@@ -109,20 +134,54 @@ func (p *Provider) HealthOperation(ctx context.Context, operation kernel.Operati
 	if !ok {
 		return "", &kernel.ErrorDetail{Type: kernel.ErrUnsupported, Message: fmt.Sprintf("operation %s has no verified lark-cli command", operation), ProviderID: p.spec.Descriptor.ID, Source: p.spec.Descriptor.Source}
 	}
-	result, err := p.runProbe(ctx, probe.Args)
-	if err != nil {
+	if err := p.checkCommand(ctx, operation, probe); err != nil {
 		return "", err
 	}
-	if result.ExitCode != 0 {
-		return "", p.probeError(fmt.Sprintf("required %s command is unavailable", operation), result)
-	}
-	help := string(result.Stdout) + "\n" + string(result.Stderr)
-	for _, flag := range probe.Flags {
-		if !strings.Contains(help, flag) {
-			return "", &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, Message: fmt.Sprintf("lark-cli %s command is missing required flag %s", operation, flag), ProviderID: p.spec.Descriptor.ID, Source: p.spec.Descriptor.Source}
+	if operation == kernel.OpQuery && p.spec.Descriptor.Source == kernel.SourceMessages {
+		probe := ProbeSpec{Args: []string{"im", "+threads-messages-list", "--help"}, Flags: []string{"--thread", "--order", "--page-size", "--page-token"}}
+		if err := p.checkCommand(ctx, operation, probe); err != nil {
+			return "", err
 		}
 	}
 	return version, nil
+}
+
+func (p *Provider) checkCommand(ctx context.Context, operation kernel.Operation, probe ProbeSpec) error {
+	result, err := p.runProbe(ctx, probe.Args)
+	if err != nil {
+		return err
+	}
+	if result.ExitCode != 0 {
+		return p.probeError(fmt.Sprintf("required %s command is unavailable", operation), result)
+	}
+	help := string(result.Stdout) + "\n" + string(result.Stderr)
+	if p.spec.Descriptor.Source == kernel.SourceDocs && operation == kernel.OpFetch {
+		// 旧版 docs +fetch 仍可读全文，缺少范围选项时只关闭局部读取。
+		supported := true
+		for _, flag := range []string{"--scope", "--detail", "--keyword", "--start-block-id", "--end-block-id", "--context-before", "--context-after", "--max-depth"} {
+			if !strings.Contains(help, flag) {
+				supported = false
+				break
+			}
+		}
+		p.probeMu.Lock()
+		p.selectionUnavailable = !supported
+		p.probeMu.Unlock()
+	}
+	if p.spec.Descriptor.Source == kernel.SourceMessages && len(probe.Args) >= 2 && probe.Args[0] == "im" {
+		p.probeMu.Lock()
+		if p.skipReactions == nil {
+			p.skipReactions = make(map[string]bool)
+		}
+		p.skipReactions[probe.Args[1]] = strings.Contains(help, "--no-reactions")
+		p.probeMu.Unlock()
+	}
+	for _, flag := range probe.Flags {
+		if !strings.Contains(help, flag) {
+			return &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, Message: fmt.Sprintf("lark-cli %s command is missing required flag %s", operation, flag), ProviderID: p.spec.Descriptor.ID, Source: p.spec.Descriptor.Source}
+		}
+	}
+	return nil
 }
 
 func (p *Provider) runProbe(ctx context.Context, args []string) (CommandResult, error) {
@@ -154,6 +213,7 @@ func (p *Provider) Search(ctx context.Context, r kernel.ProviderSearchRequest) (
 		return kernel.CandidatePage{}, err
 	}
 	page := p.parsePage(data, env, r.Identity)
+	page.Filters = searchFilterUsage(p.spec.Descriptor.Source, r.Filters)
 	if err := p.validatePage(page); err != nil {
 		return kernel.CandidatePage{}, err
 	}
@@ -165,7 +225,7 @@ func (p *Provider) Query(ctx context.Context, r kernel.ProviderQueryRequest) (ke
 	}
 	args, err := p.spec.QueryArgs(r)
 	if err != nil {
-		return kernel.CandidatePage{}, err
+		return kernel.CandidatePage{}, &kernel.ErrorDetail{Type: kernel.ErrInvalidRequest, Message: err.Error(), Source: p.spec.Descriptor.Source, ProviderID: p.spec.Descriptor.ID}
 	}
 	data, env, err := p.call(ctx, args, r.Identity)
 	if err != nil {
@@ -175,6 +235,23 @@ func (p *Provider) Query(ctx context.Context, r kernel.ProviderQueryRequest) (ke
 		return kernel.CandidatePage{}, err
 	}
 	page := p.parsePage(data, env, r.Identity)
+	switch p.spec.Descriptor.Source {
+	case kernel.SourceMessages:
+		if err := annotateHistory(&page, data, r); err != nil {
+			return kernel.CandidatePage{}, err
+		}
+		page.Filters = r.FilterUsage("after", "before", "order")
+	case kernel.SourceTasks:
+		page.Filters = r.FilterUsage("query", "assignee", "completed")
+	case kernel.SourceBase:
+		field := "search_field"
+		if stringValue(r.Filter, field) == "" {
+			field = "field"
+		}
+		page.Filters = r.FilterUsage("keyword", field)
+	case kernel.SourceSheets:
+		page.Filters = r.FilterUsage("find", "sheet_id", "regex")
+	}
 	if p.spec.Descriptor.Source == kernel.SourceBase && page.HasMore && page.NextCursor == "" {
 		offset, _ := strconv.Atoi(r.Cursor)
 		page.NextCursor = strconv.Itoa(offset + page.RawCount)
@@ -216,8 +293,14 @@ func (p *Provider) Fetch(ctx context.Context, reqs []kernel.ProviderFetchRequest
 	if p.spec.FetchArgs == nil {
 		return nil, &kernel.ErrorDetail{Type: kernel.ErrUnsupported, Message: "fetch unsupported", ProviderID: p.spec.Descriptor.ID, Source: p.spec.Descriptor.Source}
 	}
+	if p.canBatch(reqs) {
+		return p.fetchBatch(ctx, reqs)
+	}
 	out := make([]kernel.Artifact, 0, len(reqs))
 	for _, r := range reqs {
+		if r.Document != nil && !p.Descriptor().SupportsDocumentSelection {
+			return out, kernel.NewError(kernel.ErrUnsupported, "该来源或当前 lark-cli 版本不支持文档局部读取")
+		}
 		if r.Projection.Empty() {
 			return out, &kernel.ErrorDetail{Type: kernel.ErrInvalidRequest, ProviderID: p.spec.Descriptor.ID, Source: p.spec.Descriptor.Source, Message: "fetch projection is required"}
 		}
@@ -240,6 +323,9 @@ func (p *Provider) Fetch(ctx context.Context, reqs []kernel.ProviderFetchRequest
 			args = append(args, "--output-dir", ".", "--overwrite")
 		}
 		data, _, err := p.callInDir(ctx, args, r.Identity, workDir)
+		if err == nil {
+			data, err = p.selectSingleDetail(data, r.Ref.NativeID)
+		}
 		if err != nil {
 			if workDir != "" {
 				_ = os.RemoveAll(workDir)
@@ -255,10 +341,12 @@ func (p *Provider) Fetch(ctx context.Context, reqs []kernel.ProviderFetchRequest
 			}
 		}
 		artifact, err := p.parseArtifact(r, data, generatedContent)
+		if !artifact.Projection.Empty() {
+			out = append(out, artifact)
+		}
 		if err != nil {
 			return out, err
 		}
-		out = append(out, artifact)
 	}
 	return out, nil
 }
@@ -271,6 +359,9 @@ func (p *Provider) Expand(ctx context.Context, r kernel.ProviderExpandRequest) (
 		return nil, err
 	}
 	data, _, err := p.call(ctx, args, r.Identity)
+	if err == nil {
+		data, err = p.selectSingleDetail(data, r.Ref.NativeID)
+	}
 	if err != nil {
 		return nil, p.annotate(err)
 	}
@@ -301,6 +392,14 @@ func (p *Provider) callInDir(ctx context.Context, args []string, identity kernel
 		final = append(final, "--profile", profile)
 	}
 	final = append(final, args...)
+	if len(args) >= 2 && args[0] == "im" {
+		p.probeMu.RLock()
+		supported := p.skipReactions[args[1]]
+		p.probeMu.RUnlock()
+		if supported {
+			final = append(final, "--no-reactions")
+		}
+	}
 	if identity.Mode != kernel.IdentityAuto && identity.Mode != "" {
 		final = append(final, "--as", string(identity.Mode))
 	}
@@ -482,7 +581,12 @@ func (p *Provider) itemToCandidate(item map[string]any, rank int, identity kerne
 		ref.CanonicalID = kernel.BuildCanonicalID(ref.ScopeKey, kind, id)
 	}
 	actors := extractActors(item)
-	container := extractContainer(item)
+	var container *kernel.Container
+	if p.spec.Descriptor.Source == kernel.SourceMessages {
+		container = messagectx.Container(item)
+	} else {
+		container = extractContainer(item)
+	}
 	projection := kernel.ProjectionHead
 	if snippet != "" && p.spec.Descriptor.ReturnedProjection.Has(kernel.ProjectionSnippet) {
 		projection |= kernel.ProjectionSnippet
@@ -490,7 +594,7 @@ func (p *Provider) itemToCandidate(item map[string]any, rank int, identity kerne
 	if p.spec.Descriptor.ReturnedProjection.Has(kernel.ProjectionContent) && findString(item, p.spec.SnippetKeys) != "" {
 		projection |= kernel.ProjectionContent
 	}
-	if p.spec.Descriptor.ReturnedProjection.Has(kernel.ProjectionContext) && findString(item, []string{"chat_id", "chat_name", "chat_type", "chat_partner", "thread_id", "root_id", "parent_id"}) != "" {
+	if p.spec.Descriptor.ReturnedProjection.Has(kernel.ProjectionContext) && container != nil && container.ID != "" {
 		projection |= kernel.ProjectionContext
 	}
 	return kernel.Candidate{Ref: ref, Source: p.spec.Descriptor.Source, Kind: kind, Title: title, Snippet: snippet, URL: url, Timestamp: when, Actors: actors, Container: container, NativeRank: rank, Projection: projection, AvailableProjection: availableProjection, DiscoveredBy: []kernel.Discovery{{ProviderID: p.spec.Descriptor.ID, Source: p.spec.Descriptor.Source, Rank: rank}}, Provenance: kernel.Provenance{ProviderID: p.spec.Descriptor.ID, Backend: "lark-cli", Operation: "search", RetrievedAt: time.Now().UTC(), SourceRank: rank, RawRef: item}}
@@ -542,6 +646,30 @@ func (p *Provider) parseArtifact(r kernel.ProviderFetchRequest, data any, genera
 		return kernel.Artifact{}, &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, ProviderID: p.spec.Descriptor.ID, Source: p.spec.Descriptor.Source, Message: "fetch response contains no object data"}
 	}
 	a := kernel.Artifact{Ref: r.Ref, Projection: kernel.ProjectionHead, Metadata: m, Provenance: kernel.Provenance{ProviderID: p.spec.Descriptor.ID, Backend: "lark-cli", Operation: "fetch", RetrievedAt: time.Now().UTC(), RawRef: m}}
+	if r.Document != nil {
+		root := m
+		if nested, ok := root["data"].(map[string]any); ok {
+			root = nested
+		}
+		doc, _ := root["document"].(map[string]any)
+		if doc == nil {
+			doc = root
+		}
+		text, _ := doc["content"].(string)
+		if !docfragment.Matches(text, r.Document.Scope) {
+			return kernel.Artifact{}, kernel.NewError(kernel.ErrVersionIncompatible, "后端没有返回指定范围的文档片段，请检查 lark-cli 的局部读取支持")
+		}
+		a.Document = r.Document
+		a.Projection |= r.Projection
+		a.Chunks = []kernel.ContentChunk{{ID: "fragment", Kind: "docx_xml", Text: text}}
+		a.Metadata = map[string]any{}
+		for _, key := range []string{"document_id", "revision_id", "reference_map", "tips"} {
+			if v, ok := doc[key]; ok {
+				a.Metadata[key] = v
+			}
+		}
+		return a, nil
+	}
 	content := generatedContent
 	if p.spec.Descriptor.Source != kernel.SourceMinutes {
 		content = extractContentText(data)
@@ -573,12 +701,18 @@ func (p *Provider) parseArtifact(r kernel.ProviderFetchRequest, data any, genera
 			}
 		}
 	}
-	if r.Projection.Has(kernel.ProjectionContext) && (p.spec.Descriptor.Source == kernel.SourceMessages || p.spec.Descriptor.Source == kernel.SourceMail) {
-		a.Projection |= kernel.ProjectionContext
+	if p.spec.Descriptor.Source == kernel.SourceMessages || p.spec.Descriptor.Source == kernel.SourceMail {
+		if info := contextMetadata(m, r.Ref); info != nil {
+			a.Metadata["context"] = info
+			a.Projection |= kernel.ProjectionContext
+		}
 	}
 	a.Relations = p.parseRelations(kernel.ProviderExpandRequest{Ref: r.Ref, Identity: r.Identity}, data)
 	if r.Projection.Has(kernel.ProjectionRelations) {
 		a.Projection |= kernel.ProjectionRelations
+	}
+	if p.spec.Descriptor.Source == kernel.SourceMinutes {
+		return minute.Finalize(a, r.Projection)
 	}
 	if !a.Projection.Has(r.Projection) {
 		missing := r.Projection.Missing(a.Projection)
@@ -604,8 +738,11 @@ func readGeneratedTranscript(root string, limit int64) (string, error) {
 	if err != nil {
 		return "", &kernel.ErrorDetail{Type: kernel.ErrUpstreamTransient, Source: kernel.SourceMinutes, Message: "read generated minute transcript failed"}
 	}
-	sort.Strings(paths)
-	if len(paths) != 1 {
+	if len(paths) == 0 {
+		// 无逐字稿时仍可读取摘要和待办。最终按实际内容校验请求的投影。
+		return "", nil
+	}
+	if len(paths) > 1 {
 		return "", &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, Source: kernel.SourceMinutes, Message: "minute transcript output did not contain exactly one text file"}
 	}
 	file, err := os.Open(paths[0])
@@ -620,19 +757,27 @@ func readGeneratedTranscript(root string, limit int64) (string, error) {
 	if int64(len(payload)) > limit {
 		return "", &kernel.ErrorDetail{Type: kernel.ErrBudgetExhausted, Source: kernel.SourceMinutes, Message: "minute transcript exceeds configured limit"}
 	}
-	text := strings.TrimSpace(string(payload))
-	if text == "" {
-		return "", &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, Source: kernel.SourceMinutes, Message: "minute transcript output is empty"}
-	}
-	return text, nil
+	return strings.TrimSpace(string(payload)), nil
 }
 func (p *Provider) parseRelations(r kernel.ProviderExpandRequest, data any) []kernel.Relation {
 	m := asMap(data)
-	tokens := findAllStrings(m, []string{"minute_token", "doc_token", "document_id", "chat_id", "open_id"})
+	keys := []string{"minute_token", "doc_token", "document_id", "chat_id", "open_id"}
+	tokens := findAllStrings(m, keys)
 	seen := map[string]bool{}
 	out := []kernel.Relation{}
-	for key, vals := range tokens {
-		for _, id := range vals {
+	scope := r.Identity.Normalized().ScopeKey
+	provenance := kernel.Provenance{ProviderID: p.spec.Descriptor.ID, Backend: "lark-cli", Operation: "expand", RetrievedAt: time.Now().UTC()}
+	if p.spec.Descriptor.Source == kernel.SourceMessages {
+		msg := messageItem(m, r.Ref.NativeID)
+		chatID, _ := msg["chat_id"].(string)
+		tokens["chat_id"] = []string{chatID}
+		for _, to := range messagectx.DocumentRefs(msg, extractContentText(msg), scope) {
+			seen["message.links_to_document|"+to.NativeID] = true
+			out = append(out, kernel.Relation{From: r.Ref, Type: "message.links_to_document", To: to, Confidence: .95, Provenance: provenance})
+		}
+	}
+	for _, key := range keys {
+		for _, id := range tokens[key] {
 			if id == "" || id == r.Ref.NativeID {
 				continue
 			}
@@ -667,23 +812,8 @@ func (p *Provider) parseRelations(r kernel.ProviderExpandRequest, data any) []ke
 				continue
 			}
 			seen[k] = true
-			to := kernel.ObjectRef{Platform: "feishu", ScopeKey: r.Identity.Normalized().ScopeKey, Kind: kind, NativeID: id, CanonicalID: kernel.BuildCanonicalID(r.Identity.Normalized().ScopeKey, kind, id), Source: source}
-			out = append(out, kernel.Relation{From: r.Ref, Type: rel, To: to, Confidence: .9, Provenance: kernel.Provenance{ProviderID: p.spec.Descriptor.ID, Backend: "lark-cli", Operation: "expand", RetrievedAt: time.Now().UTC()}})
-		}
-	}
-	if p.spec.Descriptor.Source == kernel.SourceMessages {
-		for _, u := range extractURLs(extractContentText(data)) {
-			kind, id := kindIDFromURL(u)
-			if id == "" {
-				continue
-			}
-			k := "message.links_to_document|" + id
-			if seen[k] {
-				continue
-			}
-			seen[k] = true
-			to := kernel.ObjectRef{Platform: "feishu", ScopeKey: r.Identity.Normalized().ScopeKey, Kind: kind, NativeID: id, CanonicalID: kernel.BuildCanonicalID(r.Identity.Normalized().ScopeKey, kind, id), Source: kernel.SourceDocs, URL: u}
-			out = append(out, kernel.Relation{From: r.Ref, Type: "message.links_to_document", To: to, Confidence: .95, Provenance: kernel.Provenance{ProviderID: p.spec.Descriptor.ID, Backend: "lark-cli", Operation: "expand", RetrievedAt: time.Now().UTC()}})
+			to := kernel.ObjectRef{Platform: "feishu", ScopeKey: scope, Kind: kind, NativeID: id, CanonicalID: kernel.BuildCanonicalID(scope, kind, id), Source: source}
+			out = append(out, kernel.Relation{From: r.Ref, Type: rel, To: to, Confidence: .9, Provenance: provenance})
 		}
 	}
 	return out
@@ -942,7 +1072,7 @@ func extractContainer(m map[string]any) *kernel.Container {
 
 func extractContentText(v any) string {
 	m := asMap(v)
-	for _, k := range []string{"markdown", "content", "text", "body", "transcript", "description", "summary", "title", "name", "subject"} {
+	for _, k := range []string{"markdown", "content", "text", "body", "transcript", "description", "summary", "topic", "title", "name", "subject"} {
 		if s := findString(m, []string{k}); s != "" {
 			return normalizeContentText(s)
 		}
@@ -1062,23 +1192,4 @@ func findAllStrings(m map[string]any, keys []string) map[string][]string {
 	}
 	walk(m)
 	return out
-}
-
-var urlRE = regexp.MustCompile(`https?://[^\s"'<>]+`)
-
-func extractURLs(s string) []string { return urlRE.FindAllString(s, -1) }
-
-func kindIDFromURL(u string) (kernel.ObjectKind, string) {
-	parts := strings.Split(strings.Trim(strings.Split(u, "?")[0], "/"), "/")
-	if len(parts) < 2 {
-		return kernel.KindUnknown, ""
-	}
-	id := parts[len(parts)-1]
-	typ := parts[len(parts)-2]
-	switch typ {
-	case "docx", "docs", "wiki", "sheets", "base", "file":
-		return kernel.KindDocument, id
-	default:
-		return kernel.KindDocument, id
-	}
 }

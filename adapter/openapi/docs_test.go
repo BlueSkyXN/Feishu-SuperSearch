@@ -58,6 +58,53 @@ func TestDocsSearchRequiresUserOpenIDForMine(t *testing.T) {
 	}
 }
 
+func TestDocumentSelectionSendsReadOptionsAndVerifiesFragments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/open-apis/docs_ai/v1/documents/doc_test/fetch" {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		var body struct {
+			Format string            `json:"format"`
+			Read   map[string]string `json:"read_option"`
+			Export map[string]bool   `json:"export_option"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if body.Format != "xml" || !body.Export["export_block_id"] {
+			t.Error("fragment needs XML anchors")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if body.Read["read_mode"] == "outline" {
+			_, _ = w.Write([]byte(`{"code":0,"data":{"document":{"content":"<p>full body</p>"}}}`))
+			return
+		}
+		if body.Read["read_mode"] != "keyword" || body.Read["keyword"] != "上线" || body.Read["context_before"] != "2" || body.Read["context_after"] != "1" || body.Read["max_depth"] != "0" {
+			t.Errorf("read_option=%v", body.Read)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"document":{"content":"<fragment mode=\"keyword\"><p>上线</p></fragment>","revision_id":"17"}}}`))
+	}))
+	defer srv.Close()
+	client, err := NewClient(ClientConfig{AppID: "cli_test", BaseURL: srv.URL, Token: "test", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := NewDocsProvider(client, "")
+	depth := 0
+	req := kernel.ProviderFetchRequest{Ref: kernel.ObjectRef{NativeID: "doc_test", Kind: kernel.KindDocument}, Projection: kernel.ProjectionContent,
+		Document: &kernel.DocumentSelection{Scope: "keyword", Keyword: "上线", ContextBefore: 2, ContextAfter: 1, MaxDepth: &depth}}
+	artifacts, err := provider.Fetch(t.Context(), []kernel.ProviderFetchRequest{req})
+	if err != nil || len(artifacts) != 1 || artifacts[0].Document == nil || artifacts[0].Version != "17" || !strings.Contains(artifacts[0].Chunks[0].Text, "上线") {
+		t.Fatalf("artifacts=%+v err=%v", artifacts, err)
+	}
+	req.Document = &kernel.DocumentSelection{Scope: "outline"}
+	req.Projection = kernel.ProjectionStructure
+	if out, err := provider.Fetch(t.Context(), []kernel.ProviderFetchRequest{req}); len(out) != 0 || err == nil || kernel.DetailFromError(err).Type != kernel.ErrVersionIncompatible {
+		t.Fatalf("full doc returned for outline: %v %v", out, err)
+	}
+}
+
 func TestDocsSearchMarksBaseHitAsNotFetchable(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

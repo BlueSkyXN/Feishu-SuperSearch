@@ -25,7 +25,7 @@
 | Provider | Search / Query | Fetch / Expand |
 |---|---|---|
 | `larkcli.docs` | `drive +search` | `docs +fetch` |
-| `larkcli.messages` | `im +messages-search` | raw message get；关系提取 |
+| `larkcli.messages` | `im +messages-search`、`im +chat-messages-list`、`im +threads-messages-list` | 单条 message get、指定 ID 批量 mget、关系提取 |
 | `larkcli.chats` | `im +chat-search` | raw chat get |
 | `larkcli.people` | `contact +search-user` | contact user get / Resolve |
 | `larkcli.minutes` | `minutes +search` | `minutes +detail` |
@@ -37,6 +37,16 @@
 | `larkcli.sheets` | `sheets +cells-search` | Query only |
 
 Base/Sheets 不参加默认全局 Search。
+
+消息的 `context` 只承载会话或话题归属。查看群内一段时间的历史或话题回复，用 `query --source messages`。命令探测确认支持 `--no-reactions` 后，消息搜索和历史查询跳过表情补全。搜索、会话历史和话题回复三个命令都支持时，能力快照记录 `supports_skipping_reactions=true`，下次启动可直接复用。`meetings` 和 `minutes` 都将 `person_ids` 传给 `--participant-ids`。
+
+### 批量读取与局部读取
+
+消息、会议和妙记每批最多 50 项。消息通过 `lark-cli api GET` 调用 `/open-apis/im/v1/messages/mget`，只请求指定的消息 ID，避免快捷命令额外展开话题。会议用 `vc +detail --meeting-ids`。妙记按相同的 Projection 分组，使用 `minutes +detail --minute-tokens`，涉及转写文件的请求仍逐项隔离。单条和批量结果都按对象自身的 ID 匹配，缺失、重复和失败对象各自返回错误。检索预算按 Provider 调用次数和对象数分别计算，一次 CLI 调用内部可能包含多个飞书请求。
+
+解析消息中的文档链接时，只识别 `feishu.cn`、`larksuite.com` 及其子域的受支持路径。普通网页不会生成文档关系。表格、多维表格和附件分别标注为 `sheet`、`base`、`attachment`，不能直接按文档读取正文。
+
+文档通过 `docs +fetch --doc-format xml --detail with-ids --scope ...` 读取目录或片段。返回值需要有 `fragment` 外层；缺失时按版本不兼容处理，不把意外的全文交给调用者。常规全文读取保留 Markdown 路径。
 
 ### Docs Search 的结构化对象边界
 
@@ -51,6 +61,8 @@ Base/Sheets 不参加默认全局 Search。
 ### 妙记 transcript 输出边界
 
 `minutes +detail --transcript` 会把转写保存为文件，而不是直接放入 stdout。Adapter 会显式传入一次性 `--output-dir`，在大小限制内读取唯一的 transcript 文本，然后删除临时目录；不会把 `minutes/` 写到仓库工作目录。仓库忽略规则、Docker context 和源码打包也都排除意外残留的 `minutes/`。
+
+没有转写文件或文件为空时，组合请求可以返回已取得的摘要、待办或章节，同时报告缺少 `content`。多个文件、读文件失败和超过大小上限仍按错误处理。待办的 `content` 用作引文，`assignees` 显示在证据文字中。章节的 `title` 和 `summary_content` 对应 `chapter_N`，待办对应 `todo_N`，两者的编号从各自源数组的第 1 项开始。
 
 ## 3. 版本漂移
 
@@ -99,9 +111,9 @@ CLI 版本的参数或输出发生变化
 - shortcut 可能已做详情增强，`ReturnedProjection` 用于避免重复 Fetch；
 - 某些 shortcut 不支持真正批量 Fetch，Kernel 会按 `MaxFetchItems=1` 切批。
 
-## 6. 当前真实验收边界
+## 6. 历史真实验收边界
 
-当前本机只读真实验证只覆盖到以下来源级结果：
+下表为早期只读验收记录。后续版本的只读验证范围见 [README 的真实飞书后端说明](../README.md#41-lark-cli-模式)。更换 CLI、账号或租户后需要重新确认。
 
 | 状态 | 来源 |
 |---|---|
@@ -109,7 +121,7 @@ CLI 版本的参数或输出发生变化
 | `missing_scope` | calendar、mail |
 | 缺测试对象，未完成 | Base、Sheets |
 
-因此，11 来源脱敏 fixture 通过只证明 Parser/参数/错误映射基线；不能据此表述为 11 来源真实租户验收通过。calendar/mail 需要补 scope 后重跑，Base/Sheets 需要提供已知 container/sheet 对象后重跑。
+脱敏 fixture 覆盖解析、参数和错误映射。实际验收还要检查目标身份、授权范围和可见对象，Base、Sheets 需要已知的表或工作表。
 
 ## 7. Live fixture 建议
 

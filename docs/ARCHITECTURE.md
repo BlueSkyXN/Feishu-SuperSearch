@@ -137,6 +137,8 @@ canonical ID
 
 后续页面失败（含调用预算耗尽、上游错误、超时）时：已取得的候选保留，来源状态记为 `partial` 并保留具体错误；未执行或失败的页面不计入 `pages_fetched`，游标停留在最后一个成功页，因此 Continue 会从失败页重试而不会跳过数据。成功重试后清除该分页错误。候选页面成功、部分详情补全失败时，该页正常计数和推进游标，来源保持 `partial` 与 `partial_enrichment`；后续页面成功仍保留先前未恢复的补全缺失。来源状态表达累计结果：没有未恢复错误时，末页为空但此前已有命中仍为 `ok`，全程无命中才为 `empty`。
 
+一页搜索或结构化查询结果超过剩余字节预算时，丢弃该页，不把它交给后续读取、事件或 Session。已经接收的页面及最后一个成功游标仍然可用。
+
 ## 7. Fetch 流水线
 
 ```text
@@ -156,10 +158,14 @@ Canonicalize refs
 singleflight key 包含：
 
 ```text
-provider ID + provider version + identity scope + canonical object + projection
+provider ID + provider version + identity scope + canonical object + projection + document selection
 ```
 
-因此不会把不同 Provider 或不同身份范围的结果误合并。
+不同文档片段独立读取，不从全文缓存取值，也不覆盖全文。相同对象、投影和范围的并发请求仍可共享一次在途调用。按 `same_projection` 将读取开关相同的请求分组，命中 `single_item_projection` 的对象单独执行。
+
+Provider 可以用 `partial_projection` 显式标记部分可用的对象。Engine 仍校验对象归属、已声明的投影和字节预算，缓存实际取得的部分，后续只读缺项。妙记的 `summary` 含摘要与待办，`structure` 含章节和关键词，`content` 表示逐字稿。三者分别合并。读取计划同时保留可用内容和逐项错误，Research 用现有内容提取证据并提示缺项。
+
+共享在途请求时，发起方只调用一次 Provider。各调用方按自己的剩余字节预算接收结果，较小的预算不会影响其他调用方。计划中的 `map_fetch` 和重排后的补读都按可读的不同对象计数。
 
 ## 8. Expand
 
@@ -273,7 +279,11 @@ Fetch/Expand/Session
 
 Synthesis 将候选和 Artifact 转成带稳定 ID 与 source span 的 Evidence Pack。正文 chunk 按空行与 Markdown 标题切成不超过 600 字的段落，每个 chunk 保留与查询词重合最多的 4 段，`quote` 是段落原文，`source_span` 是它在 chunk 中的字符偏移；正文证据合计不超过 512 KiB。原生摘要与待办各成一条证据。`research` 到此为止并产生确定性 digest。
 
-Research 的候选、Artifact、关系和证据取自本次计划输出及本次重排补读。复用 Session 后，零命中保持为空；本次明确选中的缓存 Artifact 可正常返回，浅检索不自动读取历史缓存正文。
+Research 的候选、Artifact、关系和证据取自本次计划输出、本次重排补读以及显式请求的关联补读。复用 Session 后，零命中保持为空；本次明确选中的缓存 Artifact 可正常返回，浅检索不自动读取历史缓存正文。
+
+`fetch_related` 默认为 0。启用时，Research 从本轮已读对象中选择 `meeting.has_minute` 和 `message.links_to_document` 的目标，按目标 ID 去重，通过同一会话的 Fetch 补读妙记摘要或文档正文。这样既能复用已知关系，又能避免重复请求起点或递归遍历整个 Session。目标必须在调用者允许的来源内；有过滤条件时还必须属于本轮候选。表格、附件、群、联系人及已读对象不参与。显式 `max_fetches` 限制总数；未指定时，额外名额仅在主计划和重排完成后用于关联读取。返回的 `related_reads` 可把目标证据连接回原始命中。权限不足或预算耗尽按对象报错，保留其他证据。Planner 不能通过注入根 Fetch 或 Expand 打开此能力。
+
+消息和邮件的自动补读以可引用的正文为主。可用时同时附上会话元数据，缺少群 ID 不影响正文成为证据。若要检查实际回复或相邻讨论，通过 `query` 显式选择会话、时间范围或话题。
 
 Rules Planner 只清理明确的礼貌/操作前缀，保留业务词和时间限定词；改写结果通过 `source_queries` 传给 Provider，原始问题继续用于融合与证据。AI Planner 通过可选 `PlanWithPolicy` 接收 Research 的操作子集和调用者约束，在首次生成、一次修复及 Rules 回退时执行相同校验；原 `Planner.Plan` 接口保持可用。
 

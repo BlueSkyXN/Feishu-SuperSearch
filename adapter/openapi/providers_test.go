@@ -71,6 +71,22 @@ func TestMessagesSearchAndFetch(t *testing.T) {
 	}
 }
 
+func TestMessageDocumentRefsDistinguishDocumentsAndStructuredObjects(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"message_id":"om_test","body":{"content":"https://example.feishu.cn/sheets/s1 https://example.larksuite.com/base/b1 https://example.feishu.cn/docx/d1。 https://outside.invalid/docx/wrong"}}]}}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{AppID: "cli_test", BaseURL: server.URL, Token: "x", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := NewMessagesProvider(client).Expand(t.Context(), kernel.ProviderExpandRequest{Ref: kernel.ObjectRef{ScopeKey: "scope", NativeID: "om_test", Kind: kernel.KindMessage, Source: kernel.SourceMessages}})
+	if err != nil || len(refs) != 3 || refs[0].To.Kind != kernel.KindSheet || refs[1].To.Kind != kernel.KindBase || refs[2].To.Kind != kernel.KindDocument || refs[2].To.URL != "https://example.feishu.cn/docx/d1" {
+		t.Fatalf("incorrect message relations: %+v err=%v", refs, err)
+	}
+}
+
 func TestPeopleSearchAndResolve(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -102,7 +118,7 @@ func TestMinutesSearchAndFetch(t *testing.T) {
 		case "/open-apis/minutes/v1/minutes/min1":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"minute":{"token":"min1","title":"上线评审"}}}`))
 		case "/open-apis/minutes/v1/minutes/min1/artifacts":
-			_, _ = w.Write([]byte(`{"code":0,"data":{"summary":"决定延期三天","minute_todos":[{"content":"补测试"}],"minute_chapters":[{"title":"结论"}],"transcript":"测试环境未就绪"}}`))
+			_, _ = w.Write([]byte(`{"code":0,"data":{"summary":"决定延期三天","minute_todos":[{"content":"补测试"}],"minute_chapters":[{"title":"结论","summary_content":"周四复查"}],"transcript":"测试环境未就绪"}}`))
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
@@ -115,7 +131,7 @@ func TestMinutesSearchAndFetch(t *testing.T) {
 		t.Fatalf("page=%+v err=%v", page, err)
 	}
 	artifacts, err := provider.Fetch(context.Background(), []kernel.ProviderFetchRequest{{Ref: page.Candidates[0].Ref, Projection: kernel.ProjectionSummary | kernel.ProjectionContent | kernel.ProjectionStructure}})
-	if err != nil || len(artifacts) != 1 || artifacts[0].Summary == nil || artifacts[0].Summary.Text != "决定延期三天" || len(artifacts[0].Chunks) < 2 {
+	if err != nil || len(artifacts) != 1 || artifacts[0].Summary == nil || artifacts[0].Summary.Text != "决定延期三天" || len(artifacts[0].Chunks) != 2 || artifacts[0].Chunks[1].Text != "结论\n周四复查" {
 		t.Fatalf("artifacts=%+v err=%v", artifacts, err)
 	}
 }
@@ -127,7 +143,7 @@ func TestMinutesFetchRejectsMissingRequestedContent(t *testing.T) {
 		case "/open-apis/minutes/v1/minutes/min1":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"minute":{"minute_token":"min1"}}}`))
 		case "/open-apis/minutes/v1/minutes/min1/artifacts":
-			_, _ = w.Write([]byte(`{"code":0,"data":{"summary":"只有摘要"}}`))
+			_, _ = w.Write([]byte(`{"code":0,"data":{"summary":"只有摘要","minute_todos":[{"content":"确认验收","assignees":["张三"]}]}}`))
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
@@ -135,9 +151,14 @@ func TestMinutesFetchRejectsMissingRequestedContent(t *testing.T) {
 	defer server.Close()
 	client, _ := NewClient(ClientConfig{AppID: "cli_test", BaseURL: server.URL, Token: "x", HTTPClient: server.Client()})
 	ref := kernel.ObjectRef{NativeID: "min1", CanonicalID: "feishu:s:minute:min1", Kind: kernel.KindMinute, Source: kernel.SourceMinutes}
-	_, err := NewMinutesProvider(client).Fetch(context.Background(), []kernel.ProviderFetchRequest{{Ref: ref, Projection: kernel.ProjectionContent}})
+	p := NewMinutesProvider(client)
+	_, err := p.Fetch(context.Background(), []kernel.ProviderFetchRequest{{Ref: ref, Projection: kernel.ProjectionContent}})
 	if detail := kernel.DetailFromError(err); err == nil || detail.Type != kernel.ErrVersionIncompatible {
 		t.Fatalf("error=%v detail=%+v", err, detail)
+	}
+	out, err := p.Fetch(t.Context(), []kernel.ProviderFetchRequest{{Ref: ref, Projection: kernel.ProjectionContent | kernel.ProjectionSummary}})
+	if err == nil || kernel.DetailFromError(err).Subtype != "partial_projection" || len(out) != 1 || out[0].Projection != kernel.ProjectionSummary || len(out[0].Chunks) > 0 || out[0].Summary == nil || len(out[0].Summary.Todos) != 1 {
+		t.Fatalf("missing transcript discarded summary: artifacts=%+v err=%v", out, err)
 	}
 }
 

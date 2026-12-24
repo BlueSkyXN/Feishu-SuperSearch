@@ -107,9 +107,58 @@ func TestMessageFetchAcceptsCardWithoutText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	artifact, err = (&Provider{spec: spec}).parseArtifact(kernel.ProviderFetchRequest{Ref: ref, Projection: projection}, data, "")
+	// 这份响应只有卡片正文，不含任何会话或话题信息。
+	ref.NativeID = "om_text"
+	artifact, err = (&Provider{spec: spec}).parseArtifact(kernel.ProviderFetchRequest{Ref: ref, Projection: kernel.ProjectionContent | kernel.ProjectionRelations}, data, "")
 	if err != nil || len(artifact.Chunks) != 1 || artifact.Chunks[0].Text != "项目周报\n进度正常" {
 		t.Fatalf("artifact=%+v err=%v", artifact.Chunks, err)
+	}
+	if artifact.Projection.Has(kernel.ProjectionContext) {
+		t.Fatal("card without chat information was marked as having context")
+	}
+	_, err = (&Provider{spec: spec}).parseArtifact(kernel.ProviderFetchRequest{Ref: ref, Projection: projection}, data, "")
+	if err == nil || kernel.DetailFromError(err).Type != kernel.ErrVersionIncompatible {
+		t.Fatalf("context request without any metadata should fail, got %v", err)
+	}
+}
+
+func TestMessageContextDoesNotUseQuotedChat(t *testing.T) {
+	p := &Provider{spec: specFor(t, "messages")}
+	data := map[string]any{"items": []any{map[string]any{
+		"message_id": "om_root", "thread_id": "omt_root", "content": "原文",
+		"quoted": map[string]any{"chat_id": "oc_quoted", "parent_id": "om_other"},
+	}}}
+	a, err := p.parseArtifact(detailRequest(kernel.SourceMessages, "om_root", kernel.ProjectionContext|kernel.ProjectionRelations), data, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, ok := a.Metadata["context"].(map[string]any)
+	if !ok || info["thread_id"] != "omt_root" || info["chat_id"] != nil || info["parent_id"] != nil || len(a.Relations) != 0 {
+		t.Fatalf("quoted context used for root: metadata=%+v relations=%+v", info, a.Relations)
+	}
+}
+
+func TestMessageRelationsOnlyRecognizeFeishuObjects(t *testing.T) {
+	p := &Provider{spec: specFor(t, "messages")}
+	text := "外部 https://example.org/docx/wrong https://demo.feishu.cn/calendar/event " +
+		"https://feishu.cn.example.org/wiki/foreign https://example.org/?to=https://demo.feishu.cn/docx/embedded " +
+		"会议纪要（https://demo.feishu.cn/docx/dox_one?from=chat#block），" +
+		"再发 https://demo.feishu.cn/docx/dox_one 和 https://work.larksuite.com/wiki/wiki_two。 " +
+		"https://demo.feishu.cn/sheets/sheet9 https://demo.feishu.cn/base/base9 https://demo.feishu.cn/file/file9"
+	ref := kernel.ObjectRef{Kind: kernel.KindMessage, NativeID: "om_root", Source: kernel.SourceMessages}
+	relations := p.parseRelations(kernel.ProviderExpandRequest{Ref: ref}, map[string]any{"message_id": ref.NativeID, "content": text})
+	want := map[string]kernel.ObjectKind{"dox_one": kernel.KindDocument, "wiki_two": kernel.KindDocument, "sheet9": kernel.KindSheet, "base9": kernel.KindBase, "file9": kernel.KindAttachment}
+	for _, rel := range relations {
+		if rel.Type != "message.links_to_document" || rel.To.Kind != want[rel.To.NativeID] || rel.To.Source != kernel.SourceDocs || rel.To.CanonicalID != kernel.BuildCanonicalID(rel.To.ScopeKey, rel.To.Kind, rel.To.NativeID) {
+			t.Fatalf("unexpected document relation: %+v", rel.To)
+		}
+		if rel.To.NativeID == "dox_one" && rel.To.URL != "https://demo.feishu.cn/docx/dox_one?from=chat#block" {
+			t.Fatalf("lost original anchor or kept punctuation: %q", rel.To.URL)
+		}
+		delete(want, rel.To.NativeID)
+	}
+	if len(want) > 0 {
+		t.Fatalf("missing relations: %v", want)
 	}
 }
 

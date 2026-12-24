@@ -115,7 +115,47 @@ func TestProviderQueryFetchExpandAndResolve(t *testing.T) {
 	}
 }
 
+func TestMockTaskFiltersApplyBeforePagination(t *testing.T) {
+	data := DemoDataset()
+	for _, a := range data.Artifacts {
+		if a.Ref.NativeID == "task_demo_env" {
+			a.Metadata["completed"] = true
+		}
+	}
+	p := providerForSource(t, NewProviders(data), kernel.SourceTasks)
+	for _, completed := range []bool{false, true} {
+		id := "task_demo_regression"
+		if completed {
+			id = "task_demo_env"
+		}
+		assertPage := func(page kernel.CandidatePage, err error) {
+			t.Helper()
+			if err != nil || page.HasMore || len(page.Candidates) != 1 || page.Candidates[0].Ref.NativeID != id || page.Filters == nil || len(page.Filters.Applied) != 1 || page.Filters.Applied[0] != "completed" {
+				t.Errorf("completed=%t hits=%d hasMore=%v filters=%+v err=%v", completed, len(page.Candidates), page.HasMore, page.Filters, err)
+			}
+		}
+		assertPage(p.Query(t.Context(), kernel.ProviderQueryRequest{Limit: 1, Filter: map[string]any{"completed": completed}}))
+		assertPage(p.Search(t.Context(), kernel.ProviderSearchRequest{Query: "项目", PageSize: 1, Filters: kernel.SearchFilters{Completed: &completed}}))
+	}
+	if _, err := p.Query(t.Context(), kernel.ProviderQueryRequest{Filter: map[string]any{"completed": "no"}}); err == nil || kernel.DetailFromError(err).Type != kernel.ErrInvalidRequest {
+		t.Errorf("invalid completed value: %v", err)
+	}
+}
+
+func TestMockFetchIncludesRequestedRelations(t *testing.T) {
+	data := DemoDataset()
+	p := providerForSource(t, NewProviders(data), kernel.SourceMeetings)
+	ref := data.Candidates[3].Ref
+	out, err := p.Fetch(t.Context(), []kernel.ProviderFetchRequest{{Ref: ref, Projection: kernel.ProjectionContent | kernel.ProjectionRelations}})
+	if err != nil || len(out) != 1 || len(out[0].Relations) != 1 || out[0].Relations[0].Type != "meeting.has_minute" {
+		t.Fatalf("fetch lost the mock relationship: %v %v", out, err)
+	}
+}
+
 func TestPaginationAndMatchingBoundaries(t *testing.T) {
+	if decodeCursor(encodeCursor(-1)) != 0 {
+		t.Error("negative cursor must not be used as a slice offset")
+	}
 	data := DemoDataset()
 	items := data.Candidates[:2]
 	page := paginate(items, 0, encodeCursor(99))

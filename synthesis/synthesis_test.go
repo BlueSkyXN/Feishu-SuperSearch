@@ -85,3 +85,51 @@ func TestExtractEvidenceDeduplicatesIdenticalChunks(t *testing.T) {
 		t.Fatalf("evidence=%+v", pack.Evidence)
 	}
 }
+
+func TestMinuteChapterEvidenceIsDistinctFromTranscript(t *testing.T) {
+	a := kernel.Artifact{Ref: kernel.ObjectRef{Kind: kernel.KindMinute}, Projection: kernel.ProjectionStructure | kernel.ProjectionContent, Chunks: []kernel.ContentChunk{{ID: "chapter_1", Kind: "chapter", Text: "上线延期"}}}
+	e := ExtractEvidence("上线", ArtifactPack{Artifacts: []kernel.Artifact{a}}).Evidence
+	if len(e) != 1 || e[0].Projection != kernel.ProjectionStructure || e[0].ClaimType != "summary" || e[0].SourceSpan.ChunkID != "chapter_1" {
+		t.Fatalf("chapter evidence: %+v", e)
+	}
+}
+
+func TestTodoEvidenceSeparatesQuotedTextAndStructuredFields(t *testing.T) {
+	a := kernel.Artifact{Ref: kernel.ObjectRef{Kind: kernel.KindMinute, NativeID: "fixture"}, Summary: &kernel.NativeSummary{Todos: []map[string]any{
+		{"text": "完成回归", "assignee": "李四", "completed": false},
+		{"title": "更新上线清单", "due": "周五", "completed": true},
+		{"text": "补充资料", "assignee": "王五"},
+		{"completed": false},
+	}}}
+	e := ExtractEvidence("回归", ArtifactPack{Artifacts: []kernel.Artifact{a}}).Evidence
+	if len(e) != 3 || e[0].Quote != "完成回归" || e[0].Text != "完成回归（负责人：李四，未完成）" || e[1].Quote != "更新上线清单" || e[1].Text != "更新上线清单（截止：周五，已完成）" || e[2].Text != "补充资料（负责人：王五）" {
+		t.Fatalf("mixed metadata with quotes or inferred completion: %+v", e)
+	}
+	old := e[0]
+	old.Text = "text=完成回归, assignee=李四, completed=false"
+	if e[0].ID != stableEvidenceID(old) {
+		t.Fatal("display formatting changed the existing source ID")
+	}
+}
+
+func TestNativeMinuteTodosKeepContentOwnersAndOriginalPosition(t *testing.T) {
+	a := kernel.Artifact{Ref: kernel.ObjectRef{Kind: kernel.KindMinute, NativeID: "obc_example"}, Summary: &kernel.NativeSummary{Todos: []map[string]any{
+		{"content": "检查回归结果", "assignees": []string{"张三", "李四"}},
+		{"ignored": "no text"},
+		{"content": "复核问题清单", "assignees": []any{"王五"}},
+	}}}
+	for _, artifact := range []kernel.Artifact{a, kernel.CloneJSON(a)} {
+		pack := ExtractEvidence("回归", ArtifactPack{Artifacts: []kernel.Artifact{artifact}})
+		if len(pack.Evidence) != 2 {
+			t.Fatalf("missing native todos: %+v", pack.Evidence)
+		}
+		byChunk := map[string]Evidence{}
+		for _, ev := range pack.Evidence {
+			byChunk[ev.SourceSpan.ChunkID] = ev
+		}
+		first, last := byChunk["todo_1"], byChunk["todo_3"]
+		if first.Quote != "检查回归结果" || first.ClaimType != "action_item" || !strings.Contains(first.Text, "张三") || !strings.Contains(first.Text, "李四") || last.Quote != "复核问题清单" || !strings.Contains(last.Text, "王五") || strings.Contains(last.Text, "未完成") {
+			t.Fatalf("wrong todo mappings: %+v", byChunk)
+		}
+	}
+}

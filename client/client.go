@@ -91,16 +91,56 @@ func (c *Client) Session(ctx context.Context, id string) (kernel.SessionSnapshot
 }
 func (c *Client) SessionForIdentity(ctx context.Context, id string, identity kernel.Identity) (kernel.SessionSnapshot, error) {
 	var out kernel.SessionSnapshot
-	query := "?mode=" + url.QueryEscape(string(identity.Normalized().Mode))
-	if identity.Profile != "" {
-		query += "&profile=" + url.QueryEscape(identity.Profile)
+	return out, c.do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+sessionQuery(identity, false), nil, &out)
+}
+
+// SessionSummaries 获取当前身份可见的会话列表，不传输正文、事件或候选明细。
+func (c *Client) SessionSummaries(ctx context.Context, identity kernel.Identity) ([]kernel.SessionSummary, error) {
+	var out struct {
+		Sessions []kernel.SessionSummary `json:"sessions"`
 	}
-	return out, c.do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+query, nil, &out)
+	err := c.do(ctx, http.MethodGet, "/v1/sessions"+sessionQuery(identity, true), nil, &out)
+	return out.Sessions, err
+}
+
+// SessionOverview 恢复最近一次搜索的候选、来源状态和游标。
+func (c *Client) SessionOverview(ctx context.Context, id string, identity kernel.Identity) (kernel.SessionOverview, error) {
+	var out kernel.SessionOverview
+	return out, c.do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+sessionQuery(identity, true), nil, &out)
+}
+
+func sessionQuery(identity kernel.Identity, compact bool) string {
+	// 未指定身份时交给服务端继承启动参数。显式 mode=auto 仍按原值校验。
+	query := url.Values{}
+	if identity.Mode != "" {
+		query.Set("mode", string(identity.Mode))
+	}
+	if identity.Profile != "" {
+		query.Set("profile", identity.Profile)
+	}
+	if compact {
+		query.Set("view", "compact")
+	}
+	if len(query) == 0 {
+		return ""
+	}
+	return "?" + query.Encode()
 }
 func (c *Client) Research(ctx context.Context, r planner.UserRequest) (ResearchResult, error) {
 	var out ResearchResult
 	return out, c.do(ctx, http.MethodPost, "/v1/research", r, &out)
 }
+
+// ResearchShallow 显式发送 deep=false。Research 的零值请求沿用服务端深读默认值。
+func (c *Client) ResearchShallow(ctx context.Context, r planner.UserRequest) (ResearchResult, error) {
+	var out ResearchResult
+	body := struct {
+		planner.UserRequest
+		Deep bool `json:"deep"`
+	}{UserRequest: r, Deep: false}
+	return out, c.do(ctx, http.MethodPost, "/v1/research", body, &out)
+}
+
 func (c *Client) Ask(ctx context.Context, r planner.UserRequest) (AskResult, error) {
 	var out AskResult
 	return out, c.do(ctx, http.MethodPost, "/v1/ask", r, &out)

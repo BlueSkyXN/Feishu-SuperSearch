@@ -1,12 +1,45 @@
 package fusion
 
 import (
+	"math"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
+
+func TestTopFetchItemsAllocatesOnlyForReadableHits(t *testing.T) {
+	candidates := make([]kernel.Candidate, 512)
+	content := func(kernel.Candidate) kernel.ProjectionSet { return kernel.ProjectionContent }
+	if items := TopFetchItems(candidates, math.MaxInt, content); cap(items) != 0 {
+		t.Fatalf("reserved %d fetches without a readable candidate", cap(items))
+	}
+	candidates[len(candidates)-1] = kernel.Candidate{Ref: kernel.ObjectRef{CanonicalID: "only"}, AvailableProjection: kernel.ProjectionContent}
+	items := TopFetchItems(candidates, math.MaxInt, content)
+	if len(items) != 1 || items[0].Ref.CanonicalID != "only" || cap(items) >= len(candidates) {
+		t.Fatalf("selected=%d capacity=%d", len(items), cap(items))
+	}
+}
+
+func TestTopFetchItemsCombinesReadableFieldsWithoutChangingOrder(t *testing.T) {
+	doc := kernel.Candidate{Ref: kernel.ObjectRef{ScopeKey: "s", NativeID: "a", Kind: kernel.KindDocument}, Kind: kernel.KindDocument, AvailableProjection: kernel.ProjectionContent}
+	other := doc
+	other.Ref.NativeID = "b"
+	more := doc
+	more.Ref.CanonicalID = kernel.BuildCanonicalID("s", doc.Kind, "a")
+	more.AvailableProjection = kernel.ProjectionStructure | kernel.ProjectionAttachments
+	want := func(kernel.Candidate) kernel.ProjectionSet {
+		return kernel.ProjectionContent | kernel.ProjectionStructure
+	}
+	got := TopFetchItems([]kernel.Candidate{{AvailableProjection: kernel.ProjectionContent}, doc, other, more}, 1, want)
+	if len(got) != 1 || got[0].Ref.NativeID != "a" || got[0].Projection != kernel.ProjectionContent|kernel.ProjectionStructure {
+		t.Fatalf("selection=%+v", got)
+	}
+	if got := TopFetchItems([]kernel.Candidate{doc}, 0, want); len(got) != 0 {
+		t.Fatalf("unexpected reads: %v", got)
+	}
+}
 
 func TestFuseRecencyUsesOneReferenceTime(t *testing.T) {
 	now := time.Now().UTC()

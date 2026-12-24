@@ -2,10 +2,10 @@ package openapi
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/internal/minute"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
 
@@ -70,6 +70,11 @@ func (p *MinutesProvider) Search(ctx context.Context, request kernel.ProviderSea
 	}
 	items := findMapSlice(data, []string{"minutes", "items", "results"})
 	page := kernel.CandidatePage{RawCount: len(items), NextCursor: findString(data, []string{"page_token", "next_page_token"}), HasMore: findBool(data, []string{"has_more"}), Metadata: map[string]any{"backend": "openapi"}}
+	fields := []string{"person_ids", "after", "before"}
+	if _, ok := filter["owner_ids"]; ok {
+		fields = append(fields, "extra.owner_ids")
+	}
+	page.Filters = request.Filters.Usage(fields...)
 	if page.NextCursor != "" {
 		page.HasMore = true
 	}
@@ -129,8 +134,9 @@ func (p *MinutesProvider) Fetch(ctx context.Context, requests []kernel.ProviderF
 		if summaryText == "" {
 			summaryText = findString(detail, []string{"summary", "summary_text", "abstract"})
 		}
-		todos := findMapSlice(artifactData, []string{"minute_todos", "todos", "todo_list", "action_items"})
-		chapters := findMapSlice(artifactData, []string{"minute_chapters", "chapters", "chapter_list"})
+		// SDK 返回的两个数组可以独立缺失，禁止回退到另一个数组。
+		todos := toMaps(artifactData["minute_todos"])
+		chapters := toMaps(artifactData["minute_chapters"])
 		keywords := findStringValues(artifactData, []string{"keywords", "keyword_list"})
 		if summaryText != "" || len(todos) > 0 || len(chapters) > 0 || len(keywords) > 0 {
 			artifact.Summary = &kernel.NativeSummary{Text: cleanText(summaryText), Todos: todos, Chapters: chapters, Keywords: keywords}
@@ -141,26 +147,18 @@ func (p *MinutesProvider) Fetch(ctx context.Context, requests []kernel.ProviderF
 		if len(chapters) > 0 || len(keywords) > 0 {
 			artifact.Projection |= kernel.ProjectionStructure
 		}
-		transcript := findString(artifactData, []string{"transcript", "content", "text"})
-		if transcript == "" {
-			if value, ok := artifactData["transcript"]; ok {
-				transcript = collectText(value)
-			}
-		}
+		transcript := collectText(artifactData["transcript"])
 		if transcript != "" {
 			artifact.Chunks = append(artifact.Chunks, kernel.ContentChunk{ID: "transcript", Kind: "transcript", Text: transcript, Start: 0, End: len([]rune(transcript))})
 			artifact.Projection |= kernel.ProjectionContent
 		}
-		for index, chapter := range chapters {
-			text := collectText(chapter)
-			if strings.TrimSpace(text) != "" {
-				artifact.Chunks = append(artifact.Chunks, kernel.ContentChunk{ID: "chapter_" + strconv.Itoa(index+1), Kind: "chapter", Text: text})
-			}
+		artifact, err = minute.Finalize(artifact, projection)
+		if !artifact.Projection.Empty() {
+			artifacts = append(artifacts, artifact)
 		}
-		if !artifact.Projection.Has(projection) {
-			return nil, &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, ProviderID: "openapi.minutes", Source: kernel.SourceMinutes, Message: "minute response did not materialize the requested projection", Details: map[string]any{"missing_projection": projection.Missing(artifact.Projection).Strings()}}
+		if err != nil {
+			return artifacts, err
 		}
-		artifacts = append(artifacts, artifact)
 	}
 	return artifacts, nil
 }

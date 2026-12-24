@@ -158,6 +158,7 @@ paths:
     get:
       operationId: listSessions
       parameters:
+        - $ref: '#/components/parameters/SessionView'
         - in: query
           name: profile
           schema: {type: string}
@@ -169,7 +170,19 @@ paths:
       responses:
         '200':
           description: Non-expired sessions
-          content: {application/json: {schema: {type: object}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      oneOf:
+                        - $ref: '#/components/schemas/SessionSnapshot'
+                        - $ref: '#/components/schemas/SessionSummary'
+        default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}:
     parameters:
       - in: path
@@ -186,10 +199,17 @@ paths:
         description: Identity mode used to derive the session scope
     get:
       operationId: getSession
+      parameters:
+        - $ref: '#/components/parameters/SessionView'
       responses:
         '200':
-          description: Full retrieval session
-          content: {application/json: {schema: {$ref: '#/components/schemas/SessionSnapshot'}}}
+          description: Full retrieval session or latest search without downloaded bodies
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SessionSnapshot'
+                  - $ref: '#/components/schemas/SessionOverview'
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: deleteSession
@@ -197,6 +217,12 @@ paths:
         '204': {description: Deleted}
         default: {$ref: '#/components/responses/Error'}
 components:
+  parameters:
+    SessionView:
+      in: query
+      name: view
+      description: Compact lists contain only query and counts with session ID and timestamps. A compact detail also includes the latest candidates, cursors and source status.
+      schema: {type: string, enum: [full, compact], default: full}
   responses:
     Error:
       description: Structured error
@@ -240,7 +266,7 @@ components:
       enum: [docs, messages, chats, people, minutes, meetings, calendar, tasks, mail, base, sheets]
     ObjectKind:
       type: string
-      enum: [unknown, document, message, chat, person, minute, meeting, event, task, tasklist, mail, base, base_table, record, sheet, cell, attachment]
+      enum: [unknown, document, message, chat, thread, person, minute, meeting, event, task, tasklist, mail, base, base_table, record, sheet, cell, attachment]
     Projection:
       type: string
       enum: [head, snippet, summary, structure, content, context, relations, attachments]
@@ -357,6 +383,7 @@ components:
         identity: {$ref: '#/components/schemas/Identity'}
     QueryRequest:
       type: object
+      description: For messages, provide a chat (oc_), message (om_) or thread (omt_) container. Only chat history accepts after and before. Use cursor from the previous query.
       required: [source]
       properties:
         source: {$ref: '#/components/schemas/SourceID'}
@@ -368,12 +395,36 @@ components:
         identity: {$ref: '#/components/schemas/Identity'}
         session_id: {type: string}
         budget: {$ref: '#/components/schemas/SearchBudget'}
+    DocumentSelection:
+      type: object
+      additionalProperties: false
+      required: [scope]
+      description: Request a DocxXML fragment. Use structure alone for an outline and content for other scopes. Scoped results are separate from cached full documents.
+      properties:
+        scope: {type: string, enum: [outline, keyword, section, range]}
+        keyword: {type: string, minLength: 1}
+        start_block_id: {type: string, minLength: 1}
+        end_block_id: {type: string, minLength: 1}
+        context_before: {type: integer, minimum: 0}
+        context_after: {type: integer, minimum: 0}
+        max_depth: {type: integer, minimum: 0}
+      oneOf:
+        - properties: {scope: {const: outline}}
+        - properties: {scope: {const: keyword}}
+          required: [keyword]
+        - properties: {scope: {const: section}}
+          required: [start_block_id]
+        - properties: {scope: {const: range}}
+          anyOf:
+            - required: [start_block_id]
+            - required: [end_block_id]
     FetchRequest:
       type: object
       required: [ref, projection]
       properties:
         ref: {$ref: '#/components/schemas/ObjectRef'}
         projection: {$ref: '#/components/schemas/ProjectionSet'}
+        document: {$ref: '#/components/schemas/DocumentSelection'}
     FetchBatchRequest:
       type: object
       required: [items]
@@ -411,8 +462,14 @@ components:
         identity: {$ref: '#/components/schemas/Identity'}
         filters: {$ref: '#/components/schemas/SearchFilters'}
         limit: {type: integer, minimum: 1, default: 40}
-        deep: {type: boolean, default: true}
+        deep: {type: boolean, default: true, description: Set false to return candidates without fetching documents or extracting new evidence. Ask always performs deep retrieval.}
         fetch_top_k: {type: integer, minimum: 1, maximum: 20, default: 8}
+        fetch_related:
+          type: integer
+          minimum: 0
+          maximum: 5
+          default: 0
+          description: Extra one-hop reads of meeting summaries or linked documents during deep retrieval. Explicit sources and budgets still apply. With filters, targets must be in the current candidates.
         budget: {$ref: '#/components/schemas/SearchBudget'}
     AskRequest:
       allOf:
@@ -462,6 +519,16 @@ components:
         session_id: {type: string}
         artifacts: {type: array, items: {$ref: '#/components/schemas/Artifact'}}
         relations: {type: array, items: {$ref: '#/components/schemas/Relation'}}
+        related_reads: {type: array, items: {$ref: '#/components/schemas/RelatedRead'}}
+    RelatedRead:
+      type: object
+      required: [from_id, relation, to_id]
+      properties:
+        from_id: {type: string, description: Canonical ID of the selected meeting or message}
+        relation: {type: string, enum: [meeting.has_minute, message.links_to_document]}
+        to_id: {type: string, description: Canonical ID of the requested minute or document}
+        cached: {type: boolean}
+        error: {$ref: '#/components/schemas/ErrorDetail'}
     ResearchResult:
       type: object
       required: [planner, plan, plan_result, candidate_pack, artifact_pack, evidence_pack, summary]
@@ -483,7 +550,7 @@ components:
         type: {type: string, enum: [progress, retrieval]}
         phase:
           type: string
-          enum: [capabilities, planning, retrieving, reranking, evidence, research_complete, answering, complete]
+          enum: [capabilities, planning, retrieving, reranking, related, evidence, research_complete, answering, complete]
         message: {type: string}
         time: {type: string, format: date-time}
         retrieval: {type: object, additionalProperties: true}
@@ -536,10 +603,17 @@ components:
         provider_id: {type: string}
         source: {$ref: '#/components/schemas/SourceID'}
         details: {type: object, additionalProperties: true}
+    FilterUsage:
+      type: object
+      description: Names of conditions used or ignored by this provider. An absent report conveys no information about filter coverage.
+      properties:
+        applied: {type: array, items: {type: string}}
+        ignored: {type: array, items: {type: string}}
     SourceRun:
       type: object
       required: [source, status, pages, hit_count, elapsed_ms]
       properties:
+        filters: {$ref: '#/components/schemas/FilterUsage'}
         provider_id: {type: string}
         source: {$ref: '#/components/schemas/SourceID'}
         status: {type: string, enum: [ok, partial, empty, unavailable, missing_scope, failed, deadline_exceeded, budget_exhausted]}
@@ -593,6 +667,7 @@ components:
       required: [ref, projection, provenance]
       properties:
         ref: {$ref: '#/components/schemas/ObjectRef'}
+        document: {$ref: '#/components/schemas/DocumentSelection'}
         projection: {$ref: '#/components/schemas/ProjectionSet'}
         metadata: {type: object, additionalProperties: true}
         chunks: {type: array, items: {$ref: '#/components/schemas/ContentChunk'}}
@@ -646,7 +721,14 @@ components:
         returned_projection: {$ref: '#/components/schemas/ProjectionSet'}
         fetchable_projection: {$ref: '#/components/schemas/ProjectionSet'}
         search_limits: {type: object}
-        batch_limits: {type: object}
+        batch_limits:
+          type: object
+          properties:
+            max_fetch_items: {type: integer}
+            same_projection: {type: boolean}
+            single_item_projection: {$ref: '#/components/schemas/ProjectionSet'}
+        supports_document_selection: {type: boolean}
+        supports_skipping_reactions: {type: boolean}
         supports_pagination: {type: boolean}
         supports_streaming: {type: boolean}
         backend: {type: string}
@@ -702,8 +784,28 @@ components:
         nodes: {type: array, minItems: 1, maxItems: 200, items: {$ref: '#/components/schemas/PlanNode'}}
         output: {type: array, items: {type: string}}
         metadata: {type: object, additionalProperties: true}
+    SessionSummary:
+      type: object
+      required: [id, created_at, expires_at, query, candidate_count, artifact_count]
+      properties:
+        id: {type: string}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        query: {type: string}
+        candidate_count: {type: integer, minimum: 0, description: Candidates from the latest search}
+        artifact_count: {type: integer, minimum: 0, description: All materialized objects in the session}
+    SessionOverview:
+      allOf:
+        - $ref: '#/components/schemas/SessionSummary'
+        - type: object
+          required: [candidates, frontiers, source_runs]
+          properties:
+            candidates: {type: array, items: {$ref: '#/components/schemas/Candidate'}}
+            frontiers: {type: object, additionalProperties: {$ref: '#/components/schemas/Continuation'}}
+            source_runs: {type: [array, 'null'], items: {$ref: '#/components/schemas/SourceRun'}}
     SessionSnapshot:
       type: object
+      required: [id, scope_key]
       properties:
         id: {type: string}
         scope_key: {type: string}
@@ -711,9 +813,10 @@ components:
         expires_at: {type: string, format: date-time}
         request: {$ref: '#/components/schemas/SearchRequest'}
         candidates: {type: array, items: {$ref: '#/components/schemas/Candidate'}}
+        latest_search_candidate_ids: {type: [array, 'null'], items: {type: string}}
         artifacts: {type: array, items: {$ref: '#/components/schemas/Artifact'}}
-        relations: {type: array, items: {$ref: '#/components/schemas/Relation'}}
+        relations: {type: [array, 'null'], items: {$ref: '#/components/schemas/Relation'}}
         frontiers: {type: object, additionalProperties: {$ref: '#/components/schemas/Continuation'}}
-        source_runs: {type: array, items: {$ref: '#/components/schemas/SourceRun'}}
+        source_runs: {type: [array, 'null'], items: {$ref: '#/components/schemas/SourceRun'}}
         budget: {type: object}
         events: {type: array, items: {type: object}}

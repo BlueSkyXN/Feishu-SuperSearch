@@ -8,7 +8,7 @@
 SuperFeishuSearch 是一个面向飞书对象的、确定性的联邦检索程序。它将文档、消息、群、联系人、妙记、会议、日程、任务、邮件、Base 与 Sheets 的分散能力统一为一个可编程的 Retrieval Kernel：
 
 - `Search`：并发搜索多个全局来源，统一候选、去重并融合排序
-- `Query`：任务、Base、Sheets 等结构化或对象内查询
+- `Query`：按会话或话题读取消息，或查询任务、Base 和 Sheets
 - `Fetch`：按稳定 `ObjectRef` 补齐正文、上下文、原生摘要、结构或附件
 - `Expand`：有界展开会议→妙记、消息→文档、妙记→任务等关系
 - `Continue`：复用 session/cursor 继续特定来源分页
@@ -16,6 +16,17 @@ SuperFeishuSearch 是一个面向飞书对象的、确定性的联邦检索程�
 - `RetrievalPlan`：执行有预算、有状态、可重试的有界 DAG
 
 Planner、LLM、SKILL、MCP 与 Web 位于内核外层。内核本身不依赖 LLM，所以可单独运行、测试、录制和回放。
+
+### 和飞书 CLI 怎么配合
+
+已知对象、只需执行一次飞书操作时，可以直接用官方 `lark-cli`。要从多个来源找证据，例如从评审会找到妙记中的决议，再核对群里提到的计划文档，可以用 `sfs` 统一搜索、排序和补读。`--backend larkcli` 会调用本机的 `lark-cli`，沿用所选身份和权限。`sfs` 负责检索会话、预算和引用。也可以用 `mock` 离线体验，或单独配置 [OpenAPI 和混合后端](docs/CONFIGURATION.md)。
+
+下面两次查询使用同一份离线数据。第一条只读会议命中，第二条再读对应的妙记摘要。演示回答中的引用可以追溯到最终决定。
+
+```bash
+sfs --config config.demo.json research "评审会" --sources meetings,minutes --fetch-top 1
+sfs --config config.demo.json ask "评审会" --sources meetings,minutes --fetch-top 1 --fetch-related 1
+```
 
 ## 文档导航
 
@@ -146,6 +157,14 @@ sfs --backend mock research "A 项目延期原因和未完成任务" \
   --fetch-top 6
 ```
 
+只有会议标题命中时，可选择再读它关联的妙记摘要。以下示例从本分支构建后可离线运行：
+
+```bash
+sfs --backend mock research "评审会" --sources meetings,minutes --fetch-top 1 --fetch-related 1
+```
+
+默认不补读关联对象。开启后还可沿消息中的飞书链接读取文档正文，最多 5 个目标，只追一跳。指定来源要同时包含起点和目标。有筛选条件时，只补读本轮候选中出现的目标。详见 [CLI 参考](docs/CLI_REFERENCE.md)。
+
 执行声明式计划：
 
 ```bash
@@ -254,7 +273,7 @@ replay    从录制 fixture 离线重放
 | 来源 | Search / Query 主路径 | Fetch / Expand |
 |---|---|---|
 | docs | `drive +search`；或 direct Search v2 | `docs +fetch`；或 direct `docs_ai` Fetch |
-| messages | `im +messages-search`；或 direct Search | 消息详情/上下文；消息→文档/群关系 |
+| messages | `im +messages-search` 或 direct Search；CLI 支持按群、话题查历史 | 消息详情、会话标识及关联文档 |
 | chats | `im +chat-search` | 群详情 |
 | people | `contact +search-user`；或 direct Search | 用户详情；Resolve |
 | minutes | `minutes +search`；或 direct Search | summary/todo/chapter/transcript |
@@ -315,6 +334,12 @@ sfs continue --session rs_xxx --sources messages,docs --pages 1
 
 ### 6.3 Query
 
+已知话题或消息 ID 时，可通过 `lark-cli` 后端读取实际回复。会话的时间范围和翻页方式见 [CLI 参考](docs/CLI_REFERENCE.md#7-query)。
+
+```bash
+sfs query --source messages --container-kind message --container-id om_example --limit 10
+```
+
 任务：
 
 ```bash
@@ -357,6 +382,13 @@ sfs fetch --session rs_xxx --id ID1 --id ID2 --projection content,context
 
 Fetch 会合并重复对象和 Projection、扣除 session 已缓存 Projection、按 Provider 能力分批，并对并发相同请求做 singleflight。
 
+只想看文档某个位置时，可按目录、关键词、章节或块范围读取。片段独立返回，不进入全文缓存。
+
+```bash
+sfs fetch --session rs_xxx --id ID1 --doc-scope outline --max-depth 3
+sfs fetch --session rs_xxx --id ID1 --doc-scope keyword --keyword "延期|上线" --context-after 1
+```
+
 ### 6.5 Expand
 
 ```bash
@@ -391,7 +423,7 @@ resolve search query fetch expand merge dedup rank limit project map_fetch
 
 ### 6.8 Research / Ask
 
-`research` 是确定性的 Search→Fetch→Evidence 流程，不调用 Answerer：
+`research` 默认搜索并读取证据，不调用 Answerer。只看候选可加 `--deep=false`。
 
 ```bash
 sfs --backend mock research "A 项目为什么延期" --fetch-top 6
@@ -588,6 +620,8 @@ feishu_search
 
 SKILL：`skills/super-feishu-search/SKILL.md`。
 
+日常检索可在 `feishu_search`、`feishu_continue`、`feishu_query`、`feishu_fetch`、`feishu_research`、`feishu_ask` 或 `feishu_get_session` 中传 `"view":"compact"`。Fetch 省略原始元数据中的重复正文，Research 和 Ask 保留证据、告警和预算用量。完整计划和事件可通过 `view=debug` 查看。省略 `view` 时沿用原响应。筛选结果时检查各来源的 `filters.ignored`，了解哪些条件没有生效。详见 [MCP 指南](docs/MCP_GUIDE.md)。
+
 ## 12. Go API
 
 内核：
@@ -616,7 +650,7 @@ Candidate 是轻量命中，Artifact 是 Fetch 后的物化对象。Projection�
 head snippet summary structure content context relations attachments
 ```
 
-例如妙记搜索只得到 `head/snippet`，随后可请求 `summary/relations`；消息 shortcut 若已经返回正文和会话上下文，Candidate 会声明已有 `content/context`，避免重复读取。
+例如妙记搜索只得到 `head/snippet`，随后可请求 `summary/relations`。消息的 `context` 表示所属会话或话题等元数据。需要前后消息或话题回复时，使用 `query --source messages` 明确指定读取范围。
 
 核心对象：
 

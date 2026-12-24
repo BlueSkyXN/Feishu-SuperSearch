@@ -83,6 +83,7 @@ func (p *PeopleProvider) Search(ctx context.Context, request kernel.ProviderSear
 	if len(users) > 0 && len(page.Candidates) == 0 {
 		return kernel.CandidatePage{}, &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, ProviderID: "openapi.people", Source: kernel.SourcePeople, Message: "Directory Search employees are missing IDs"}
 	}
+	page.Filters = request.Filters.Usage()
 	return page, nil
 }
 

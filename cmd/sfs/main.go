@@ -215,7 +215,7 @@ func rootUsage(w io.Writer) {
   query                  结构化/对象内查询
   fetch                  按 ObjectRef 读取正文、上下文或摘要
   expand                 展开关联对象
-  resolve TEXT           解析人名、链接或别名
+  resolve TEXT           按姓名查找人员引用
   research QUERY         有界 Search→Fetch→Evidence 流程
   ask QUERY              基于 Evidence 的可选 AI 问答
   plan FILE              执行 retrieval-plan/v1 JSON
@@ -256,6 +256,52 @@ func cmdProviders(ctx context.Context, a *appcore.App, id kernel.Identity, forma
 	return clicore.PrintJSON(w, caps, format != "ndjson")
 }
 
+// 让 search、research 和 ask 对同一组过滤条件、显式 false 与预算作相同解释。
+func parseRetrievalFlags(fs *flag.FlagSet, args []string, defaultDeadline time.Duration) (kernel.SearchFilters, kernel.SearchBudget, error) {
+	var filters kernel.SearchFilters
+	var budget kernel.SearchBudget
+	afterS := fs.String("after", "", "RFC3339/日期/14d/2w")
+	beforeS := fs.String("before", "", "RFC3339/日期")
+	docs := fs.String("doc-types", "", "docx,wiki,sheet 等")
+	folders := fs.String("folder-tokens", "", "文档所在文件夹 token，逗号分隔")
+	spaces := fs.String("space-ids", "", "知识空间 ID，逗号分隔")
+	people := fs.String("person-ids", "", "参会人、日程参与人或任务负责人 open_id，逗号分隔")
+	senders := fs.String("sender-ids", "", "消息发送人 open_id，逗号分隔")
+	chats := fs.String("chat-ids", "", "群 ID，逗号分隔")
+	completed := fs.Bool("completed", false, "仅任务，--completed=false 筛选未完成任务")
+	fs.BoolVar(&filters.Mine, "mine", false, "仅我的对象")
+	fs.BoolVar(&filters.OnlyTitle, "only-title", false, "仅标题匹配")
+	deadline := fs.Duration("deadline", defaultDeadline, "检索总时限")
+	fs.IntVar(&budget.MaxCalls, "max-calls", 0, "最大上游调用次数")
+	fs.IntVar(&budget.MaxPagesPerSource, "pages", 0, "每来源最大页数")
+	fs.IntVar(&budget.MaxFetches, "max-fetches", 0, "整个检索流程最多补读的对象数")
+	fs.Int64Var(&budget.MaxBytes, "max-bytes", 0, "本次预算最大响应字节数")
+	if err := fs.Parse(interspersed(args, map[string]bool{"mine": true, "only-title": true, "no-source-quota": true, "completed": true, "deep": true})); err != nil {
+		return filters, budget, commandError{err: err, code: 2}
+	}
+	budget.DeadlineMS = int(deadline.Milliseconds())
+	now := time.Now()
+	var err error
+	if filters.After, err = clicore.ParseTime(*afterS, now); err != nil {
+		return filters, budget, err
+	}
+	if filters.Before, err = clicore.ParseTime(*beforeS, now); err != nil {
+		return filters, budget, err
+	}
+	filters.DocTypes = splitIDs(*docs)
+	filters.FolderTokens = splitIDs(*folders)
+	filters.SpaceIDs = splitIDs(*spaces)
+	filters.PersonIDs = splitIDs(*people)
+	filters.SenderIDs = splitIDs(*senders)
+	filters.ChatIDs = splitIDs(*chats)
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "completed" {
+			filters.Completed = completed
+		}
+	})
+	return filters, budget, nil
+}
+
 func cmdSearch(ctx context.Context, a *appcore.App, id kernel.Identity, format string, args []string, w, ew io.Writer) error {
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
 	fs.SetOutput(ew)
@@ -265,32 +311,15 @@ func cmdSearch(ctx context.Context, a *appcore.App, id kernel.Identity, format s
 	pagination := fs.String("pagination", "", "分页策略: none|adaptive|fixed")
 	limit := fs.Int("limit", 0, "全局结果上限（0 使用档位默认）")
 	per := fs.Int("per-source", 0, "每来源每页条数（0 使用档位默认）")
-	afterS := fs.String("after", "", "RFC3339/日期/14d/2w")
-	beforeS := fs.String("before", "", "RFC3339/日期")
-	docs := fs.String("doc-types", "", "docx,wiki,sheet 等")
-	mine := fs.Bool("mine", false, "仅我的对象")
-	titleOnly := fs.Bool("only-title", false, "仅标题匹配")
-	deadline := fs.Duration("deadline", 0, "总时限（0 使用档位默认）")
-	calls := fs.Int("max-calls", 0, "最大上游调用（0 使用默认）")
-	pages := fs.Int("pages", 0, "每来源最大页数（0 使用档位默认）")
-	maxFetches := fs.Int("max-fetches", 0, "后续共享计划可用的最大 Fetch 数")
-	maxBytes := fs.Int64("max-bytes", 0, "本次预算最大响应字节数")
 	sessionID := fs.String("session", "", "复用 session")
 	noQuota := fs.Bool("no-source-quota", false, "关闭来源配额")
-	if err := fs.Parse(interspersed(args, map[string]bool{"mine": true, "only-title": true, "no-source-quota": true})); err != nil {
-		return commandError{err: err, code: 2}
+	filters, budget, err := parseRetrievalFlags(fs, args, 0)
+	if err != nil {
+		return err
 	}
 	q := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if q == "" {
 		return commandError{err: fmt.Errorf("search 需要查询文本"), code: 2}
-	}
-	after, err := clicore.ParseTime(*afterS, time.Now())
-	if err != nil {
-		return err
-	}
-	before, err := clicore.ParseTime(*beforeS, time.Now())
-	if err != nil {
-		return err
 	}
 	strategy := a.Config.Strategy
 	if *strategyProfile != "" {
@@ -310,10 +339,7 @@ func cmdSearch(ctx context.Context, a *appcore.App, id kernel.Identity, format s
 			return commandError{err: fmt.Errorf("invalid --source-queries-json: %w", err), code: 2}
 		}
 	}
-	req := kernel.SearchRequest{Query: q, SourceQueries: sourceQueries, Sources: clicore.ParseSources(*sources), Identity: id, Limit: *limit, LimitPerSource: *per, SessionID: *sessionID, Filters: kernel.SearchFilters{After: after, Before: before, Mine: *mine, OnlyTitle: *titleOnly}, Budget: kernel.SearchBudget{DeadlineMS: int(deadline.Milliseconds()), MaxCalls: *calls, MaxPagesPerSource: *pages, MaxFetches: *maxFetches, MaxBytes: *maxBytes}, Strategy: strategy}
-	if *docs != "" {
-		req.Filters.DocTypes = strings.Split(*docs, ",")
-	}
+	req := kernel.SearchRequest{Query: q, SourceQueries: sourceQueries, Sources: clicore.ParseSources(*sources), Identity: id, Limit: *limit, LimitPerSource: *per, SessionID: *sessionID, Filters: filters, Budget: budget, Strategy: strategy}
 	if *noQuota {
 		req.Strategy.SourceQuota = false
 		req.Strategy.DisableSourceQuota = true
@@ -325,6 +351,10 @@ func cmdSearch(ctx context.Context, a *appcore.App, id kernel.Identity, format s
 	}
 	return printSearchResult(w, format, snap)
 }
+func splitIDs(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+}
+
 func printSearchResult(w io.Writer, format string, s kernel.SearchSnapshot) error {
 	switch format {
 	case "pretty":
@@ -374,7 +404,7 @@ func cmdQuery(ctx context.Context, a *appcore.App, id kernel.Identity, format st
 	cursor := fs.String("cursor", "", "继续对象内查询的 cursor")
 	sid := fs.String("session", "", "session id")
 	containerID := fs.String("container-id", "", "容器 native/canonical id，例如 app_token/table_id")
-	containerKind := fs.String("container-kind", "", "容器类型，例如 base_table 或 sheet")
+	containerKind := fs.String("container-kind", "", "容器类型，例如 chat、message、thread、base_table 或 sheet")
 	if err := fs.Parse(interspersed(args, nil)); err != nil {
 		return err
 	}
@@ -395,7 +425,18 @@ func cmdQuery(ctx context.Context, a *appcore.App, id kernel.Identity, format st
 		return err
 	}
 	if format == "pretty" {
-		return printSearchResult(w, "pretty", kernel.SearchSnapshot{SessionID: snap.SessionID, Query: fmt.Sprint(filter["query"]), Candidates: snap.Candidates, Sources: []kernel.SourceRun{snap.SourceRun}, Budget: snap.Budget, Stats: kernel.SearchStats{Returned: len(snap.Candidates)}})
+		fmt.Fprintf(w, "Session: %s\nSource: %s\n", snap.SessionID, snap.Source)
+		for _, key := range []string{"query", "keyword", "find"} {
+			if text, ok := filter[key].(string); ok && text != "" {
+				fmt.Fprintf(w, "Query: %s\n", text)
+				break
+			}
+		}
+		clicore.PrintCandidates(w, snap.Candidates, []kernel.SourceRun{snap.SourceRun})
+		if c := snap.Continuation; c != nil && c.HasMore {
+			fmt.Fprintf(w, "\n继续查询请保留原参数，并添加 --cursor %q\n", c.Cursor)
+		}
+		return nil
 	}
 	return clicore.PrintJSON(w, snap, format != "ndjson")
 }
@@ -421,6 +462,14 @@ func cmdFetch(ctx context.Context, a *appcore.App, id kernel.Identity, format st
 	source := fs.String("source", "", "来源（无 session 时需要）")
 	kind := fs.String("kind", "", "对象类型")
 	projS := fs.String("projection", "content", "head,summary,structure,content,context,relations,attachments")
+	var selection kernel.DocumentSelection
+	fs.StringVar(&selection.Scope, "doc-scope", "", "局部读取范围 outline|keyword|section|range")
+	fs.StringVar(&selection.Keyword, "keyword", "", "文档内检索词，配合 --doc-scope keyword")
+	fs.StringVar(&selection.StartBlockID, "start-block-id", "", "章节锚点或范围起始块")
+	fs.StringVar(&selection.EndBlockID, "end-block-id", "", "范围结束块")
+	fs.IntVar(&selection.ContextBefore, "context-before", 0, "命中前的相邻块数")
+	fs.IntVar(&selection.ContextAfter, "context-after", 0, "命中后的相邻块数")
+	maxDepth := fs.Int("max-depth", 0, "目录层级或子树深度")
 	var ids clicore.StringList
 	fs.Var(&ids, "id", "canonical/native id，可重复")
 	if err := fs.Parse(interspersed(args, nil)); err != nil {
@@ -430,13 +479,29 @@ func cmdFetch(ctx context.Context, a *appcore.App, id kernel.Identity, format st
 	if len(ids) == 0 {
 		return fmt.Errorf("fetch requires --id or positional id")
 	}
+	var document *kernel.DocumentSelection
+	projectionSet := false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "projection":
+			projectionSet = true
+		case "max-depth":
+			selection.MaxDepth = maxDepth
+			document = &selection
+		case "doc-scope", "keyword", "start-block-id", "end-block-id", "context-before", "context-after":
+			document = &selection
+		}
+	})
+	if document != nil && document.Scope == "outline" && !projectionSet {
+		*projS = "structure"
+	}
 	proj, err := clicore.ParseProjection(*projS)
 	if err != nil {
 		return err
 	}
 	items := make([]kernel.FetchRequest, 0, len(ids))
 	for _, x := range ids {
-		items = append(items, kernel.FetchRequest{Ref: parseRef(x, *source, *kind), Projection: proj})
+		items = append(items, kernel.FetchRequest{Ref: parseRef(x, *source, *kind), Projection: proj, Document: document})
 	}
 	batch, err := a.Engine.Fetch(ctx, kernel.FetchBatchRequest{SessionID: *sid, Identity: id, Items: items})
 	if err != nil && len(batch.Items) == 0 {
@@ -571,7 +636,13 @@ func cmdResearch(ctx context.Context, a *appcore.App, id kernel.Identity, format
 		return err
 	}
 	if format == "pretty" {
-		fmt.Fprintf(w, "Planner: %s  Session: %s\nCandidates: %d  Artifacts: %d  Evidence: %d  Partial: %v\n\n%s\n", result.Planner, result.PlanResult.SessionID, len(result.CandidatePack.Candidates), len(result.ArtifactPack.Artifacts), len(result.EvidencePack.Evidence), result.PlanResult.Partial, result.Summary)
+		if !req.Deep {
+			fmt.Fprintf(w, "Planner: %s  Session: %s  Candidates: %d  Partial: %v\n", result.Planner, result.PlanResult.SessionID, len(result.CandidatePack.Candidates), result.PlanResult.Partial)
+			clicore.PrintCandidates(w, result.CandidatePack.Candidates, result.CandidatePack.Sources)
+		} else {
+			fmt.Fprintf(w, "Planner: %s  Session: %s\nCandidates: %d  Artifacts: %d  Evidence: %d  Partial: %v\n\n%s\n", result.Planner, result.PlanResult.SessionID, len(result.CandidatePack.Candidates), len(result.ArtifactPack.Artifacts), len(result.EvidencePack.Evidence), result.PlanResult.Partial, result.Summary)
+		}
+		printRelatedReads(w, result)
 		for _, warning := range result.Warnings {
 			fmt.Fprintf(w, "Warning: %s\n", warning)
 		}
@@ -598,6 +669,7 @@ func cmdAsk(ctx context.Context, a *appcore.App, id kernel.Identity, format stri
 			}
 			fmt.Fprintln(w)
 		}
+		printRelatedReads(w, result.Research)
 		for _, warning := range result.Warnings {
 			fmt.Fprintf(w, "Warning: %s\n", warning)
 		}
@@ -606,18 +678,55 @@ func cmdAsk(ctx context.Context, a *appcore.App, id kernel.Identity, format stri
 	return clicore.PrintJSON(w, result, format != "ndjson")
 }
 
+func printRelatedReads(w io.Writer, r research.Result) {
+	if len(r.ArtifactPack.RelatedReads) == 0 {
+		return
+	}
+	titles := make(map[string]string)
+	for _, c := range r.CandidatePack.Candidates {
+		titles[c.Ref.CanonicalID] = strings.Join(strings.Fields(c.Title), " ")
+	}
+	counts := make(map[string]int)
+	for _, ev := range r.EvidencePack.Evidence {
+		counts[ev.SourceRef.CanonicalID]++
+	}
+	for _, read := range r.ArtifactPack.RelatedReads {
+		title := titles[read.FromID]
+		if title == "" {
+			title = read.FromID
+		}
+		target := "文档正文"
+		if read.Relation == "meeting.has_minute" {
+			target = "妙记摘要"
+		}
+		status := fmt.Sprintf("%d 条证据", counts[read.ToID])
+		if read.Error != nil {
+			status = "未读到"
+		} else if read.Cached {
+			status += "，来自缓存"
+		}
+		fmt.Fprintf(w, "\n关联补读：%s → %s（%s）", title, target, status)
+	}
+	fmt.Fprintf(w, "\n本次检索调用后端 %d 次，读取 %d 个对象。\n", r.PlanResult.Budget.CallsUsed, r.PlanResult.Budget.FetchesUsed)
+}
+
 func parseResearchCommand(a *appcore.App, id kernel.Identity, name string, args []string, ew io.Writer) (planner.UserRequest, planner.Planner, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(ew)
 	sources := fs.String("sources", "", "来源")
 	fetchTop := fs.Int("fetch-top", 8, "读取前 N 个候选")
+	fetchRelated := fs.Int("fetch-related", 0, "额外读取最多 N 个关联妙记摘要或文档（0 关闭，最多 5）")
+	deep := true
+	if name == "research" {
+		fs.BoolVar(&deep, "deep", true, "使用 --deep=false 仅检索候选，不补读正文")
+	}
 	limit := fs.Int("limit", 40, "候选上限")
-	deadline := fs.Duration("deadline", 15*time.Second, "总时限")
 	plannerType := fs.String("planner", "", "rules|default|command；空值使用配置")
 	plannerCommand := fs.String("planner-command", "", "外部 Planner 可执行文件")
 	plannerArgsJSON := fs.String("planner-args-json", "", "外部 Planner 参数 JSON 数组")
 	plannerTimeout := fs.Duration("planner-timeout", 0, "外部 Planner 超时")
-	if err := fs.Parse(interspersed(args, nil)); err != nil {
+	filters, budget, err := parseRetrievalFlags(fs, args, 15*time.Second)
+	if err != nil {
 		return planner.UserRequest{}, nil, err
 	}
 	q := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -647,7 +756,7 @@ func parseResearchCommand(a *appcore.App, id kernel.Identity, name string, args 
 			return planner.UserRequest{}, nil, err
 		}
 	}
-	req := planner.UserRequest{Query: q, Sources: clicore.ParseSources(*sources), Identity: id, Limit: *limit, Deep: true, FetchTopK: *fetchTop, Budget: kernel.SearchBudget{DeadlineMS: int(deadline.Milliseconds())}}
+	req := planner.UserRequest{Query: q, Sources: clicore.ParseSources(*sources), Identity: id, Limit: *limit, Deep: deep, FetchTopK: *fetchTop, FetchRelated: *fetchRelated, Filters: filters, Budget: budget}
 	return req, selectedPlanner, nil
 }
 
