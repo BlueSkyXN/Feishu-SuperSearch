@@ -322,6 +322,9 @@ func (p *Provider) Fetch(ctx context.Context, reqs []kernel.ProviderFetchRequest
 			args = append(args, "--output-dir", ".", "--overwrite")
 		}
 		data, _, err := p.callInDir(ctx, args, r.Identity, workDir)
+		if err == nil {
+			data, err = p.selectSingleDetail(data, r.Ref.NativeID)
+		}
 		if err != nil {
 			if workDir != "" {
 				_ = os.RemoveAll(workDir)
@@ -353,6 +356,9 @@ func (p *Provider) Expand(ctx context.Context, r kernel.ProviderExpandRequest) (
 		return nil, err
 	}
 	data, _, err := p.call(ctx, args, r.Identity)
+	if err == nil {
+		data, err = p.selectSingleDetail(data, r.Ref.NativeID)
+	}
 	if err != nil {
 		return nil, p.annotate(err)
 	}
@@ -750,15 +756,23 @@ func readGeneratedTranscript(root string, limit int64) (string, error) {
 }
 func (p *Provider) parseRelations(r kernel.ProviderExpandRequest, data any) []kernel.Relation {
 	m := asMap(data)
-	tokens := findAllStrings(m, []string{"minute_token", "doc_token", "document_id", "chat_id", "open_id"})
-	if p.spec.Descriptor.Source == kernel.SourceMessages {
-		chatID, _ := messageItem(m, r.Ref.NativeID)["chat_id"].(string)
-		tokens["chat_id"] = []string{chatID}
-	}
+	keys := []string{"minute_token", "doc_token", "document_id", "chat_id", "open_id"}
+	tokens := findAllStrings(m, keys)
 	seen := map[string]bool{}
 	out := []kernel.Relation{}
-	for key, vals := range tokens {
-		for _, id := range vals {
+	scope := r.Identity.Normalized().ScopeKey
+	provenance := kernel.Provenance{ProviderID: p.spec.Descriptor.ID, Backend: "lark-cli", Operation: "expand", RetrievedAt: time.Now().UTC()}
+	if p.spec.Descriptor.Source == kernel.SourceMessages {
+		msg := messageItem(m, r.Ref.NativeID)
+		chatID, _ := msg["chat_id"].(string)
+		tokens["chat_id"] = []string{chatID}
+		for _, to := range messagectx.DocumentRefs(extractContentText(msg), scope) {
+			seen["message.links_to_document|"+to.NativeID] = true
+			out = append(out, kernel.Relation{From: r.Ref, Type: "message.links_to_document", To: to, Confidence: .95, Provenance: provenance})
+		}
+	}
+	for _, key := range keys {
+		for _, id := range tokens[key] {
 			if id == "" || id == r.Ref.NativeID {
 				continue
 			}
@@ -793,23 +807,8 @@ func (p *Provider) parseRelations(r kernel.ProviderExpandRequest, data any) []ke
 				continue
 			}
 			seen[k] = true
-			to := kernel.ObjectRef{Platform: "feishu", ScopeKey: r.Identity.Normalized().ScopeKey, Kind: kind, NativeID: id, CanonicalID: kernel.BuildCanonicalID(r.Identity.Normalized().ScopeKey, kind, id), Source: source}
-			out = append(out, kernel.Relation{From: r.Ref, Type: rel, To: to, Confidence: .9, Provenance: kernel.Provenance{ProviderID: p.spec.Descriptor.ID, Backend: "lark-cli", Operation: "expand", RetrievedAt: time.Now().UTC()}})
-		}
-	}
-	if p.spec.Descriptor.Source == kernel.SourceMessages {
-		for _, u := range extractURLs(extractContentText(data)) {
-			kind, id := kindIDFromURL(u)
-			if id == "" {
-				continue
-			}
-			k := "message.links_to_document|" + id
-			if seen[k] {
-				continue
-			}
-			seen[k] = true
-			to := kernel.ObjectRef{Platform: "feishu", ScopeKey: r.Identity.Normalized().ScopeKey, Kind: kind, NativeID: id, CanonicalID: kernel.BuildCanonicalID(r.Identity.Normalized().ScopeKey, kind, id), Source: kernel.SourceDocs, URL: u}
-			out = append(out, kernel.Relation{From: r.Ref, Type: "message.links_to_document", To: to, Confidence: .95, Provenance: kernel.Provenance{ProviderID: p.spec.Descriptor.ID, Backend: "lark-cli", Operation: "expand", RetrievedAt: time.Now().UTC()}})
+			to := kernel.ObjectRef{Platform: "feishu", ScopeKey: scope, Kind: kind, NativeID: id, CanonicalID: kernel.BuildCanonicalID(scope, kind, id), Source: source}
+			out = append(out, kernel.Relation{From: r.Ref, Type: rel, To: to, Confidence: .9, Provenance: provenance})
 		}
 	}
 	return out
@@ -1188,23 +1187,4 @@ func findAllStrings(m map[string]any, keys []string) map[string][]string {
 	}
 	walk(m)
 	return out
-}
-
-var urlRE = regexp.MustCompile(`https?://[^\s"'<>]+`)
-
-func extractURLs(s string) []string { return urlRE.FindAllString(s, -1) }
-
-func kindIDFromURL(u string) (kernel.ObjectKind, string) {
-	parts := strings.Split(strings.Trim(strings.Split(u, "?")[0], "/"), "/")
-	if len(parts) < 2 {
-		return kernel.KindUnknown, ""
-	}
-	id := parts[len(parts)-1]
-	typ := parts[len(parts)-2]
-	switch typ {
-	case "docx", "docs", "wiki", "sheets", "base", "file":
-		return kernel.KindDocument, id
-	default:
-		return kernel.KindDocument, id
-	}
 }

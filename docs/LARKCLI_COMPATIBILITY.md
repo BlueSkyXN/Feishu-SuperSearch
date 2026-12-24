@@ -42,7 +42,9 @@ Base/Sheets 不参加默认全局 Search。
 
 ### 批量读取与局部读取
 
-消息、会议和妙记每批最多 50 项。消息通过 `lark-cli api GET` 调用 `/open-apis/im/v1/messages/mget`，只请求指定的消息 ID，避免快捷命令额外展开话题。会议用 `vc +detail --meeting-ids`。妙记按相同的 Projection 分组，使用 `minutes +detail --minute-tokens`，涉及转写文件的请求仍逐项隔离。批量结果按 ID 匹配，缺失、重复和失败对象各自返回错误。检索预算按 Provider 调用次数和对象数分别计算，一次 CLI 调用内部可能包含多个飞书请求。
+消息、会议和妙记每批最多 50 项。消息通过 `lark-cli api GET` 调用 `/open-apis/im/v1/messages/mget`，只请求指定的消息 ID，避免快捷命令额外展开话题。会议用 `vc +detail --meeting-ids`。妙记按相同的 Projection 分组，使用 `minutes +detail --minute-tokens`，涉及转写文件的请求仍逐项隔离。单条和批量结果都按对象自身的 ID 匹配，缺失、重复和失败对象各自返回错误。检索预算按 Provider 调用次数和对象数分别计算，一次 CLI 调用内部可能包含多个飞书请求。
+
+解析消息中的文档链接时，只识别 `feishu.cn`、`larksuite.com` 及其子域的受支持路径。普通网页不会生成文档关系。表格、多维表格和附件分别标注为 `sheet`、`base`、`attachment`，不能直接按文档读取正文。
 
 文档通过 `docs +fetch --doc-format xml --detail with-ids --scope ...` 读取目录或片段。返回值需要有 `fragment` 外层；缺失时按版本不兼容处理，不把意外的全文交给调用者。常规全文读取保留 Markdown 路径。
 

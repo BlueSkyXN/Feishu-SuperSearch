@@ -138,6 +138,30 @@ func TestMessageContextDoesNotUseQuotedChat(t *testing.T) {
 	}
 }
 
+func TestMessageRelationsOnlyRecognizeFeishuObjects(t *testing.T) {
+	p := &Provider{spec: specFor(t, "messages")}
+	text := "外部 https://example.org/docx/wrong https://demo.feishu.cn/calendar/event " +
+		"https://feishu.cn.example.org/wiki/foreign https://example.org/?to=https://demo.feishu.cn/docx/embedded " +
+		"会议纪要（https://demo.feishu.cn/docx/dox_one?from=chat#block），" +
+		"再发 https://demo.feishu.cn/docx/dox_one 和 https://work.larksuite.com/wiki/wiki_two。 " +
+		"https://demo.feishu.cn/sheets/sheet9 https://demo.feishu.cn/base/base9 https://demo.feishu.cn/file/file9"
+	ref := kernel.ObjectRef{Kind: kernel.KindMessage, NativeID: "om_root", Source: kernel.SourceMessages}
+	relations := p.parseRelations(kernel.ProviderExpandRequest{Ref: ref}, map[string]any{"message_id": ref.NativeID, "content": text})
+	want := map[string]kernel.ObjectKind{"dox_one": kernel.KindDocument, "wiki_two": kernel.KindDocument, "sheet9": kernel.KindSheet, "base9": kernel.KindBase, "file9": kernel.KindAttachment}
+	for _, rel := range relations {
+		if rel.Type != "message.links_to_document" || rel.To.Kind != want[rel.To.NativeID] || rel.To.Source != kernel.SourceDocs || rel.To.CanonicalID != kernel.BuildCanonicalID(rel.To.ScopeKey, rel.To.Kind, rel.To.NativeID) {
+			t.Fatalf("unexpected document relation: %+v", rel.To)
+		}
+		if rel.To.NativeID == "dox_one" && rel.To.URL != "https://demo.feishu.cn/docx/dox_one?from=chat#block" {
+			t.Fatalf("lost original anchor or kept punctuation: %q", rel.To.URL)
+		}
+		delete(want, rel.To.NativeID)
+	}
+	if len(want) > 0 {
+		t.Fatalf("missing relations: %v", want)
+	}
+}
+
 // p2p messages from lark-cli 1.0.100 search have no chat_name; the sender's
 // name is the title, as in the OpenAPI adapter.
 func TestMessageTitleFallsBackToSenderName(t *testing.T) {

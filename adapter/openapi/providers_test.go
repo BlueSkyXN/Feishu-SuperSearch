@@ -71,6 +71,22 @@ func TestMessagesSearchAndFetch(t *testing.T) {
 	}
 }
 
+func TestMessageDocumentRefsDistinguishDocumentsAndStructuredObjects(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"message_id":"om_test","body":{"content":"https://example.feishu.cn/sheets/s1 https://example.larksuite.com/base/b1 https://example.feishu.cn/docx/d1。 https://outside.invalid/docx/wrong"}}]}}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{AppID: "cli_test", BaseURL: server.URL, Token: "x", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := NewMessagesProvider(client).Expand(t.Context(), kernel.ProviderExpandRequest{Ref: kernel.ObjectRef{ScopeKey: "scope", NativeID: "om_test", Kind: kernel.KindMessage, Source: kernel.SourceMessages}})
+	if err != nil || len(refs) != 3 || refs[0].To.Kind != kernel.KindSheet || refs[1].To.Kind != kernel.KindBase || refs[2].To.Kind != kernel.KindDocument || refs[2].To.URL != "https://example.feishu.cn/docx/d1" {
+		t.Fatalf("incorrect message relations: %+v err=%v", refs, err)
+	}
+}
+
 func TestPeopleSearchAndResolve(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

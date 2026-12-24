@@ -3,7 +3,6 @@ package openapi
 import (
 	"context"
 	"encoding/json"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -125,7 +124,7 @@ func (p *MessagesProvider) Fetch(ctx context.Context, requests []kernel.Provider
 			artifact.Projection |= kernel.ProjectionContext
 		}
 		if projection.Any(kernel.ProjectionRelations) {
-			for _, target := range messageDocumentRefs(content, request.Ref.ScopeKey) {
+			for _, target := range messagectx.DocumentRefs(content, request.Ref.ScopeKey) {
 				artifact.Relations = append(artifact.Relations, kernel.Relation{From: request.Ref, Type: "message.links_to_document", To: target, Confidence: .95, Provenance: artifact.Provenance})
 			}
 			artifact.Projection |= kernel.ProjectionRelations
@@ -137,21 +136,6 @@ func (p *MessagesProvider) Fetch(ctx context.Context, requests []kernel.Provider
 		artifacts = append(artifacts, artifact)
 	}
 	return artifacts, messageBatchError(ids, failures, "partial_fetch")
-}
-
-var feishuDocumentURL = regexp.MustCompile(`https?://(?:[A-Za-z0-9-]+\.)*(?:feishu\.cn|larksuite\.com)/(?:docx|docs|wiki|sheets)/([A-Za-z0-9_-]+)[^\s"'<>]*`)
-
-func messageDocumentRefs(content, scope string) []kernel.ObjectRef {
-	seen := map[string]bool{}
-	refs := []kernel.ObjectRef{}
-	for _, match := range feishuDocumentURL.FindAllStringSubmatch(content, -1) {
-		if len(match) < 2 || seen[match[1]] {
-			continue
-		}
-		seen[match[1]] = true
-		refs = append(refs, kernel.ObjectRef{Platform: "feishu", ScopeKey: scope, Kind: kernel.KindDocument, NativeID: match[1], CanonicalID: kernel.BuildCanonicalID(scope, kernel.KindDocument, match[1]), Source: kernel.SourceDocs, URL: match[0]})
-	}
-	return refs
 }
 
 func (p *MessagesProvider) Expand(ctx context.Context, request kernel.ProviderExpandRequest) ([]kernel.Relation, error) {

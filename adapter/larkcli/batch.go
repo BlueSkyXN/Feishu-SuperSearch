@@ -16,6 +16,87 @@ func validateDetailID(id string) error {
 	return nil
 }
 
+// 单条 GET 也可能包含多条消息。两种读取路径都只能使用请求的顶层 ID，
+// 不能按数组下标配对或从引用消息里寻找 ID。
+type detailIndex map[string]map[string]any
+
+func indexDetails(source kernel.SourceID, data any) (detailIndex, string, error) {
+	var key, idKey string
+	switch source {
+	case kernel.SourceMessages:
+		key, idKey = "items", "message_id"
+	case kernel.SourceMeetings:
+		key, idKey = "meetings", "meeting_id"
+	case kernel.SourceMinutes:
+		key, idKey = "minutes", "minute_token"
+	default:
+		return nil, "", nil
+	}
+	root := asMap(data)
+	if nested, ok := root["data"].(map[string]any); ok && root[idKey] == nil {
+		root = nested
+	}
+	rows, ok := root[key].([]any)
+	if !ok {
+		if id, _ := root[idKey].(string); id != "" && root[key] == nil {
+			return detailIndex{id: root}, "", nil
+		}
+		return nil, "", kernel.NewError(kernel.ErrVersionIncompatible, "详情响应缺少 "+key+" 数组")
+	}
+	index := make(detailIndex, len(rows))
+	for _, raw := range rows {
+		entry, _ := raw.(map[string]any)
+		id, _ := entry[idKey].(string)
+		if id == "" {
+			continue
+		}
+		if _, exists := index[id]; exists {
+			index[id] = nil // 重复 ID，无法唯一匹配。
+		} else {
+			index[id] = entry
+		}
+	}
+	return index, key, nil
+}
+
+func (items detailIndex) lookup(id string, callErr error) (map[string]any, error) {
+	item, present := items[id]
+	reason, _ := item["error"].(string)
+	switch {
+	case reason != "":
+		return nil, mapCLIError(&CLIError{Message: reason}, 1)
+	case callErr != nil:
+		return nil, callErr
+	case !present:
+		return nil, kernel.NewError(kernel.ErrNotFound, "详情未返回指定对象")
+	case item == nil:
+		return nil, kernel.NewError(kernel.ErrVersionIncompatible, "详情响应包含重复对象 ID")
+	case item["status"] == "processing":
+		return nil, &kernel.ErrorDetail{Type: kernel.ErrUpstreamTransient, Retryable: true, Message: "内容仍在生成，请稍后重试"}
+	}
+	return item, nil
+}
+
+func (p *Provider) selectSingleDetail(data any, id string) (any, error) {
+	items, key, err := indexDetails(p.spec.Descriptor.Source, data)
+	if err != nil || items == nil {
+		return data, err
+	}
+	item, err := items.lookup(id, nil)
+	if err != nil {
+		return nil, err
+	}
+	if key != "" {
+		// 保留单条调用的元数据层级，只移除不属于该对象的条目。
+		root := asMap(data)
+		if nested, ok := root["data"].(map[string]any); ok && root[key] == nil {
+			root = nested
+		}
+		root[key] = []any{item}
+	}
+	return data, nil
+}
+
 func (p *Provider) canBatch(reqs []kernel.ProviderFetchRequest) bool {
 	limits := p.spec.Descriptor.BatchLimits
 	if len(reqs) < 2 || len(reqs) > limits.MaxFetchItems {
@@ -49,19 +130,15 @@ func (p *Provider) fetchBatch(ctx context.Context, reqs []kernel.ProviderFetchRe
 	var out []kernel.Artifact
 	if len(ids) > 0 {
 		var args []string
-		var listKey, idKey string
 		switch d.Source {
 		case kernel.SourceMessages:
 			// 只取指定 ID 的原始消息。+messages-mget 会额外展开话题回复，可能跨出调用者指定的范围。
 			params := mustJSON(map[string]any{"message_ids": ids, "card_msg_content_type": "raw_card_content", "with_sender_name": true})
 			args = []string{"api", "GET", "/open-apis/im/v1/messages/mget", "--params", params}
-			listKey, idKey = "items", "message_id"
 		case kernel.SourceMeetings:
 			args = []string{"vc", "+detail", "--meeting-ids", strings.Join(ids, ",")}
-			listKey, idKey = "meetings", "meeting_id"
 		case kernel.SourceMinutes:
 			args = minutesDetailArgs(strings.Join(ids, ","), byID[ids[0]].Projection)
-			listKey, idKey = "minutes", "minute_token"
 		}
 		data, env, err := p.call(ctx, args, reqs[0].Identity)
 		if err != nil {
@@ -70,53 +147,24 @@ func (p *Provider) fetchBatch(ctx context.Context, reqs []kernel.ProviderFetchRe
 				return nil, p.annotate(err)
 			}
 		}
-		root := asMap(data)
-		if nested, ok := root["data"].(map[string]any); ok {
-			root = nested
-		}
-		rows, ok := root[listKey].([]any)
-		if !ok {
+		items, _, indexErr := indexDetails(d.Source, data)
+		if indexErr != nil {
 			if err != nil {
 				return nil, p.annotate(err)
 			}
-			return nil, p.annotate(kernel.NewError(kernel.ErrVersionIncompatible, "批量详情响应缺少 "+listKey+" 数组"))
-		}
-		// 只按响应顶层的对象 ID 配对。不能用数组下标，也不能使用转发或引用消息里的 ID。
-		items := map[string]map[string]any{}
-		for _, raw := range rows {
-			item, _ := raw.(map[string]any)
-			id, _ := item[idKey].(string)
-			if _, requested := byID[id]; !requested {
-				continue
-			}
-			if _, duplicate := items[id]; duplicate {
-				failures[id] = p.annotate(kernel.NewError(kernel.ErrVersionIncompatible, "批量响应包含重复对象 ID"))
-				continue
-			}
-			items[id] = item
+			return nil, p.annotate(indexErr)
 		}
 		for _, id := range ids {
-			if failures[id] != nil {
+			item, itemErr := items.lookup(id, err)
+			if itemErr != nil {
+				failures[id] = p.annotate(itemErr)
 				continue
 			}
-			item := items[id]
-			reason, _ := item["error"].(string)
-			switch {
-			case reason != "":
-				failures[id] = p.annotate(mapCLIError(&CLIError{Message: reason}, 1))
-			case err != nil:
-				failures[id] = p.annotate(err)
-			case item == nil:
-				failures[id] = p.annotate(kernel.NewError(kernel.ErrNotFound, "批量详情未返回该对象"))
-			case item["status"] == "processing":
-				failures[id] = p.annotate(&kernel.ErrorDetail{Type: kernel.ErrUpstreamTransient, Retryable: true, Message: "妙记仍在生成，请稍后重试"})
-			default:
-				a, parseErr := p.parseArtifact(byID[id], item, "")
-				if parseErr != nil {
-					failures[id] = p.annotate(parseErr)
-				} else {
-					out = append(out, a)
-				}
+			a, parseErr := p.parseArtifact(byID[id], item, "")
+			if parseErr != nil {
+				failures[id] = p.annotate(parseErr)
+			} else {
+				out = append(out, a)
 			}
 		}
 	}

@@ -93,3 +93,55 @@ func TestBatchMinutesAndFailedEnvelopes(t *testing.T) {
 		t.Fatal("different identities must never share a call")
 	}
 }
+
+func TestSingleDetailReadsOnlyTheRequestedObject(t *testing.T) {
+	for _, tc := range []struct {
+		source        kernel.SourceID
+		id, raw, want string
+	}{
+		{kernel.SourceMessages, "om_main", `{"items":[{"message_id":"om_sibling","body":{"content":"other"},"chat_id":"oc_other"},{"message_id":"om_main","body":{"content":"requested"},"chat_id":"oc_main"}]}`, "oc_main"},
+		{kernel.SourceMeetings, "m_main", `{"meetings":[{"meeting_id":"m_sibling","topic":"other","minute_token":"obc_other"},{"meeting_id":"m_main","topic":"requested","minute_token":"obc_main"}]}`, "obc_main"},
+	} {
+		t.Run(string(tc.source), func(t *testing.T) {
+			r := &fakeRunner{result: CommandResult{Stdout: []byte(`{"ok":true,"data":` + tc.raw + `}`)}}
+			p := providerForSource(t, r, Config{}, tc.source)
+			req := detailRequest(tc.source, tc.id, kernel.ProjectionContent|kernel.ProjectionRelations)
+			out, err := p.Fetch(t.Context(), []kernel.ProviderFetchRequest{req})
+			if err != nil || len(out) != 1 || len(out[0].Chunks) != 1 || out[0].Chunks[0].Text != "requested" {
+				t.Fatalf("wrong content: %v err=%v", out, err)
+			}
+			raw, _ := json.Marshal(out[0].Metadata)
+			if strings.Contains(string(raw), "other") {
+				t.Fatal("metadata kept a different object")
+			}
+			rels, err := p.Expand(t.Context(), kernel.ProviderExpandRequest{Ref: req.Ref, Identity: req.Identity})
+			if err != nil || len(rels) != 1 || rels[0].To.NativeID != tc.want {
+				t.Fatalf("cross-object relations: %+v %v", rels, err)
+			}
+		})
+	}
+}
+
+func TestSingleDetailRejectsUnmatchedOrDuplicateIDs(t *testing.T) {
+	for _, tc := range []struct {
+		source kernel.SourceID
+		raw    string
+		want   kernel.ErrorType
+	}{
+		{kernel.SourceMessages, `{"items":[{"message_id":"foreign","content":"not mine"}]}`, kernel.ErrNotFound},
+		{kernel.SourceMessages, `{"items":[{"message_id":"one","content":"a"},{"message_id":"one","content":"b"}]}`, kernel.ErrVersionIncompatible},
+		{kernel.SourceMeetings, `{"meetings":[{"meeting_id":"one","topic":"not available","error":"permission denied"}]}`, kernel.ErrMissingScope},
+		{kernel.SourceMinutes, `{"minutes":[{"minute_token":"one","status":"processing"}]}`, kernel.ErrUpstreamTransient},
+	} {
+		r := &fakeRunner{result: CommandResult{Stdout: []byte(`{"ok":true,"data":` + tc.raw + `}`)}}
+		p := providerForSource(t, r, Config{}, tc.source)
+		proj := kernel.ProjectionContent
+		if tc.source == kernel.SourceMinutes {
+			proj = kernel.ProjectionSummary
+		}
+		out, err := p.Fetch(t.Context(), []kernel.ProviderFetchRequest{detailRequest(tc.source, "one", proj)})
+		if len(out) != 0 || err == nil || kernel.DetailFromError(err).Type != tc.want {
+			t.Errorf("%s want %s got %d items, %v", tc.source, tc.want, len(out), err)
+		}
+	}
+}
