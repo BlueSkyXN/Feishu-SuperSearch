@@ -105,9 +105,9 @@ func (s *Server) tools() []tool {
 	list := func(item schema) schema { return schema{"type": []string{"array", "null"}, "items": item} }
 	candidates := list(schema{"type": "object", "required": []string{"ref", "title", "projection", "available_projection"}, "properties": schema{"ref": object, "title": str, "snippet": str, "projection": array(str), "available_projection": array(str)}})
 	runs := list(schema{"type": "object", "required": []string{"source", "status"}, "properties": schema{"source": str, "status": str, "filters": object, "error": object}})
-	searchOut := resultSchema(schema{"session_id": str, "query": str, "candidates": candidates, "partial": boolean, "sources": runs, "continuations": list(object), "stats": object}, "session_id", "candidates", "sources", "partial")
+	searchOut := resultSchema(schema{"session_id": str, "query": str, "candidates": candidates, "partial": boolean, "sources": runs, "continuations": list(object), "stats": object, "budget": object}, "session_id", "candidates", "sources", "partial")
 	researchOut := resultSchema(schema{
-		"session_id": str, "planner": str, "plan": object, "plan_result": object, "summary": str, "partial": boolean, "warnings": list(str), "errors": object,
+		"session_id": str, "planner": str, "plan": object, "plan_result": object, "summary": str, "partial": boolean, "warnings": list(str), "errors": object, "budget": object,
 		"candidates": candidates, "sources": runs, "candidate_pack": object, "artifact_pack": object, "events": list(object),
 		"related_reads": list(schema{"type": "object", "required": []string{"from_id", "relation", "to_id"}, "properties": schema{"from_id": str, "relation": str, "to_id": str, "error": object, "cached": boolean}}),
 		"evidence_pack": schema{"type": "object", "required": []string{"session_id", "evidence"}, "properties": schema{
@@ -122,10 +122,10 @@ func (s *Server) tools() []tool {
 		makeTool("continue", "继续搜索分页", "继续会话中最近一次搜索。结构化查询请用原查询和 cursor 翻页。",
 			obj(schema{"session_id": session, "sources": sources, "max_additional_pages": bounded(1, 5), "identity": identity, "view": view}, "session_id"), searchOut),
 		makeTool("query", "结构化查询和消息历史", "查询任务、Base 记录、表格单元格或消息。消息按 container.kind 和 native_id 读取，chat 对应 oc_，message 对应 om_，thread 对应 omt_。后两种读取话题回复。", query,
-			resultSchema(schema{"session_id": str, "source": str, "candidates": candidates, "source_run": object, "continuation": schema{"type": []string{"object", "null"}}}, "session_id", "source", "source_run", "candidates")),
-		makeTool("fetch", "读取选定对象", "使用候选或关联对象的 ref 批量补读。context 只含所属会话等元数据，实际聊天记录用 feishu_query。文档可以按目录、关键词、章节或块范围读取。",
-			obj(schema{"session_id": session, "identity": identity, "items": items, "budget": budget}, "items"),
-			resultSchema(schema{"session_id": str, "partial": boolean, "items": list(schema{"type": "object", "required": []string{"ref"}, "properties": schema{"artifact": object, "error": object, "cached": boolean, "shared": boolean}})}, "session_id", "items", "partial")),
+			resultSchema(schema{"session_id": str, "source": str, "candidates": candidates, "source_run": object, "budget": object, "continuation": schema{"type": []string{"object", "null"}}}, "session_id", "source", "source_run", "candidates")),
+		makeTool("fetch", "读取选定对象", "使用候选或关联对象的 ref 批量补读。view=compact 省略元数据里的重复正文。context 只含所属会话等元数据，实际聊天记录用 feishu_query。文档可以按目录、关键词、章节或块范围读取。",
+			obj(schema{"session_id": session, "identity": identity, "items": items, "budget": budget, "view": view}, "items"),
+			resultSchema(schema{"session_id": str, "partial": boolean, "budget": object, "items": list(schema{"type": "object", "required": []string{"ref"}, "properties": schema{"artifact": object, "error": object, "cached": boolean, "shared": boolean}})}, "session_id", "items", "partial")),
 		makeTool("expand", "展开对象关系", "从会议查妙记，或从消息找关联文档和群。默认一跳，最多两跳。",
 			obj(schema{"session_id": session, "identity": identity, "ref": refs, "relations": array(str), "max_depth": bounded(1, 2), "budget": budget}, "ref"),
 			resultSchema(schema{"session_id": str, "relations": list(object), "partial": boolean}, "session_id", "relations", "partial")),
@@ -137,7 +137,7 @@ func (s *Server) tools() []tool {
 			resultSchema(schema{"research": researchOut, "answer": schema{"type": "object", "required": []string{"text", "partial"}, "properties": schema{"text": str, "claims": list(object), "citations": list(object)}}, "answerer": str, "partial": boolean, "warnings": list(str)}, "research", "answer", "answerer", "partial")),
 		makeTool("get_session", "读取检索会话", "读取同一身份下的检索记录。view=compact 省略正文和执行事件，保留已读对象索引。",
 			obj(schema{"session_id": session, "identity": identity, "view": view}, "session_id"),
-			resultSchema(schema{"id": str, "candidates": candidates, "artifacts": list(object), "relations": list(object), "source_runs": runs, "events": list(object)}, "id", "candidates", "artifacts")),
+			resultSchema(schema{"id": str, "candidates": candidates, "artifacts": list(object), "relations": list(object), "source_runs": runs, "events": list(object), "budget": object}, "id", "candidates", "artifacts")),
 		makeTool("capabilities", "查看检索能力", "查看后端、可用操作、支持的身份与内容类型。probe=true 重新探测命令兼容性。",
 			obj(schema{"identity": identity, "probe": boolean}), resultSchema(schema{"generated_at": str, "providers": list(object)}, "generated_at", "providers")),
 	}

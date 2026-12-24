@@ -609,7 +609,7 @@ feishu_search
 
 SKILL：`skills/super-feishu-search/SKILL.md`。
 
-日常检索可在 `feishu_search`、`feishu_continue`、`feishu_query`、`feishu_research`、`feishu_ask` 或 `feishu_get_session` 中传 `"view":"compact"`。Research 和 Ask 保留证据与告警，完整计划和事件可通过 `view=debug` 查看。省略 `view` 时沿用原响应。筛选结果时检查各来源的 `filters.ignored`，了解哪些条件没有生效。详见 [MCP 指南](docs/MCP_GUIDE.md)。
+日常检索可在 `feishu_search`、`feishu_continue`、`feishu_query`、`feishu_fetch`、`feishu_research`、`feishu_ask` 或 `feishu_get_session` 中传 `"view":"compact"`。Fetch 省略原始元数据中的重复正文，Research 和 Ask 保留证据、告警和预算用量。完整计划和事件可通过 `view=debug` 查看。省略 `view` 时沿用原响应。筛选结果时检查各来源的 `filters.ignored`，了解哪些条件没有生效。详见 [MCP 指南](docs/MCP_GUIDE.md)。
 
 ## 12. Go API
 

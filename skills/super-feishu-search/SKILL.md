@@ -11,16 +11,16 @@ description: 使用 SuperFeishuSearch 在飞书文档、消息、群、联系人
 
 ## 标准流程
 
-1. 调用 `feishu_search`，通常每来源 5–10 条，总候选不超过 40–60 条。搜索、翻页、Query、Research、Ask 和会话查询优先用 `view=compact`。
+1. 调用 `feishu_search`，通常每来源 5–10 条，总候选不超过 40–60 条。搜索、翻页、Query、Fetch、Research、Ask 和会话查询优先用 `view=compact`。
 2. 查看每个候选的 `ref.source`、`ref.kind`、`snippet`、`projection` 和 `available_projection`。检查来源的 `filters.ignored`，未应用的条件需另行核实。保留 `session_id`，后续读取可只传 `ref.canonical_id`。
 3. 只选最相关且来源多样的 3–8 个对象。
 4. 调用 `feishu_fetch`：
    - 文档：长文档优先使用 `projection:["structure"]` 搭配 `document:{"scope":"outline"}`，或 `projection:["content"]` 搭配 `document:{"scope":"keyword","keyword":"检索词","context_after":1}`。需要整节时用 `document:{"scope":"section","start_block_id":"标题块 ID"}`，需要全文时省略 `document`。
    - 消息：优先读取 `content,relations`。`context` 只表示所属会话等元数据，不能据此声称看过前后消息。
-   - 妙记：先 `summary,relations`，不足再 `content`
+   - 妙记：先读 `summary`，需要章节时加 `structure`，需要逐字稿再读 `content`。若同一项同时含 `artifact` 和 `error`，按实际投影使用已取得的证据并说明缺项。
    - 任务：`content`
    - 会议：`content,relations`
-5. 基于 Artifact 内容回答，并引用 `ref.url` 或 `source_ref`。
+5. 基于 Artifact 内容回答，并引用 `ref.url` 或 `source_ref`。需要原始卡片或富文本字段时用 `feishu_fetch` 的 `view=full`。
 
 ## 结构化查询
 

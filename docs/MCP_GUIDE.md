@@ -47,15 +47,19 @@ MCP 使用 stdio：
 
 ### 选择返回内容
 
-`feishu_search`、`feishu_continue`、`feishu_query`、`feishu_get_session`、`feishu_research` 和 `feishu_ask` 支持 `view`。省略该参数保留已有响应结构。
+`feishu_search`、`feishu_continue`、`feishu_query`、`feishu_fetch`、`feishu_get_session`、`feishu_research` 和 `feishu_ask` 支持 `view`。省略该参数保留已有响应结构。
 
 | 参数 | 适用场景 | 返回内容 |
 |---|---|---|
-| `compact` | 日常检索 | 搜索和查询返回精简候选。会话返回已读对象索引，省略正文和事件。Research 返回证据、摘要、会话 ID、来源状态和告警，无证据时附精简候选。Ask 同时保留回答和引用 |
+| `compact` | 日常检索 | 搜索和查询返回精简候选。Fetch 保留正文、来源和逐项错误，省略重复的原始字段。会话返回已读对象索引，省略正文和事件。Research 返回证据、摘要、会话 ID、来源状态和告警，无证据时附精简候选。Ask 同时保留回答和引用 |
 | `full` | 复核原文 | Research 和 Ask 返回候选包、已读对象包和证据包，省略计划和事件。其他工具沿用完整响应 |
 | `debug` | 诊断 | 原始完整响应，Research 和 Ask 含执行计划、预算和事件 |
 
 `view` 只改变输出。要减少读取次数，给 `feishu_research` 传 `"deep":false` 可只找候选，或者用 `fetch_top_k` 限制补读数量。省略 `deep` 时默认深读。`feishu_ask` 始终深读。
+
+精简视图的 `budget` 显示实际用量，Ask 中位于 `research.budget`。`calls_used` 统计 Provider 调用次数，`fetches_used` 统计实际向 Provider 请求读取的对象数。命中缓存无需再次调用。一次批量调用可读取多个对象。
+
+`feishu_fetch` 的精简视图保留 `chunks`、`summary`、消息的 `metadata.context`、文档的引用表和逐项错误。已有正文或摘要时，会从飞书文档、消息和妙记的原始元数据中省略对应内容字段。需要原始卡片、富文本 JSON 或完整元数据时用 `view=full`。同一项可能同时返回 `artifact` 和 `error`，例如妙记有摘要但没有逐字稿，可先用已有证据并说明缺项。
 
 ```json
 {"query":"项目评审","sources":["meetings","minutes"],"filters":{"person_ids":["ou_example"]},"deep":false,"view":"compact"}

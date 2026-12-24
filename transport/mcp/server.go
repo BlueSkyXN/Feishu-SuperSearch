@@ -268,7 +268,10 @@ func (s *Server) callTool(ctx context.Context, call toolCall) (any, error) {
 		req.Identity = resolvedIdentity
 		return req.View.render(s.App.Engine.Query(ctx, req.QueryRequest))
 	case "feishu_fetch":
-		var req kernel.FetchBatchRequest
+		var req struct {
+			kernel.FetchBatchRequest
+			View view `json:"view"`
+		}
 		if err := decodeStrict(call.Arguments, &req); err != nil {
 			return nil, err
 		}
@@ -277,7 +280,7 @@ func (s *Server) callTool(ctx context.Context, call toolCall) (any, error) {
 			return nil, identityErr
 		}
 		req.Identity = resolvedIdentity
-		return s.App.Engine.Fetch(ctx, req)
+		return req.View.render(s.App.Engine.Fetch(ctx, req.FetchBatchRequest))
 	case "feishu_expand":
 		var req kernel.ExpandRequest
 		if err := decodeStrict(call.Arguments, &req); err != nil {

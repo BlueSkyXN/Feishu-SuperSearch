@@ -87,6 +87,15 @@ func TestToolSchemasCoverCallsViewsAndErrors(t *testing.T) {
 		if err := json.Unmarshal([]byte(res["content"].([]map[string]any)[0]["text"].(string)), &text); err != nil || !reflect.DeepEqual(text, structured) {
 			t.Fatalf("%s content differs: %v", name, err)
 		}
+		if args["view"] == "compact" {
+			data := structured
+			if name == "feishu_ask" {
+				data = structured["research"].(map[string]any)
+			}
+			if data["budget"] == nil {
+				t.Fatalf("%s lost budget", name)
+			}
+		}
 		return structured
 	}
 	call("capabilities", schema{})
@@ -100,6 +109,13 @@ func TestToolSchemasCoverCallsViewsAndErrors(t *testing.T) {
 		refs[ref["source"].(string)] = schema{"canonical_id": ref["canonical_id"]}
 	}
 	call("fetch", schema{"session_id": sid, "items": []schema{{"ref": refs["docs"], "projection": []string{"content"}}}})
+	for _, mode := range []string{"compact", "full", "debug"} {
+		batch := call("fetch", schema{"session_id": sid, "view": mode, "items": []schema{{"ref": refs["docs"], "projection": []string{"content"}}}})
+		item := batch["items"].([]any)[0].(map[string]any)
+		if item["cached"] != true || item["artifact"].(map[string]any)["chunks"] == nil || batch["budget"] == nil {
+			t.Fatalf("%s lost cached document or budget: %+v", mode, batch)
+		}
+	}
 	call("expand", schema{"session_id": sid, "ref": refs["meetings"], "max_depth": 1})
 	call("continue", schema{"session_id": sid, "view": "compact"})
 	call("query", schema{"source": "tasks", "filter": schema{"query": "测试", "completed": false}, "view": "compact"})
@@ -199,5 +215,44 @@ func TestResearchDepthAndCompactEvidence(t *testing.T) {
 	after, _ := json.Marshal(toolResult(mini, false))
 	if len(after)*2 >= len(before) || strings.Contains(string(after), `"plan_result"`) || strings.Contains(string(after), `"artifact_pack"`) {
 		t.Fatalf("compact view still contains detailed traces: %d vs %d bytes", len(after), len(before))
+	}
+}
+
+func TestCompactFetchKeepsNormalizedContentAndDoesNotEditCache(t *testing.T) {
+	body := strings.Repeat("只保留一份正文", 240)
+	doc := kernel.Artifact{Ref: kernel.ObjectRef{Kind: kernel.KindDocument}, Projection: kernel.ProjectionContent,
+		Metadata: map[string]any{"document": map[string]any{"markdown": body, "reference_map": map[string]any{"page": "block_1"}}},
+		Chunks:   []kernel.ContentChunk{{ID: "c", Text: body}}, Provenance: kernel.Provenance{Backend: "lark-cli"}}
+	msg := kernel.Artifact{Ref: kernel.ObjectRef{Kind: kernel.KindMessage}, Projection: kernel.ProjectionContent | kernel.ProjectionContext,
+		Metadata: map[string]any{"context": map[string]any{"chat_id": "chat"}, "items": []any{map[string]any{"sender": "owner", "body": map[string]any{"content": body}}}},
+		Chunks:   []kernel.ContentChunk{{Text: body}}, Provenance: kernel.Provenance{Backend: "lark-cli"}}
+	minute := kernel.Artifact{Ref: kernel.ObjectRef{Kind: kernel.KindMinute}, Projection: kernel.ProjectionSummary,
+		Summary: &kernel.NativeSummary{Text: body}, Metadata: map[string]any{"detail": map[string]any{"title": "评审会议"}, "artifacts": map[string]any{"summary": body}},
+		Provenance: kernel.Provenance{Backend: "openapi"}}
+	other := kernel.Artifact{Ref: kernel.ObjectRef{Kind: kernel.KindTask}, Metadata: map[string]any{"content": "任务字段", "completed": false}, Provenance: kernel.Provenance{Backend: "lark-cli"}}
+	noText := kernel.Artifact{Ref: kernel.ObjectRef{Kind: kernel.KindMessage}, Metadata: map[string]any{"body": map[string]any{"content": "仅有原始消息"}}, Provenance: kernel.Provenance{Backend: "openapi"}}
+	batch := kernel.ArtifactBatch{SessionID: "rs_test", Partial: true, Items: []kernel.ArtifactResult{
+		{Artifact: &doc, Cached: true}, {Artifact: &msg, Shared: true}, {Artifact: &minute, Error: kernel.NewError(kernel.ErrVersionIncompatible, "没有逐字稿")}, {Artifact: &other}, {Artifact: &noText}, {Error: kernel.NewError(kernel.ErrMissingScope, "缺少权限")},
+	}}
+	raw, _ := json.Marshal(batch)
+	v, err := view("compact").render(batch, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, _ := json.Marshal(v)
+	if bytes.Count(short, []byte(body)) != 3 || len(short)*3 >= len(raw)*2 {
+		t.Fatalf("repeated provider payload: %d copies, %d vs %d bytes", bytes.Count(short, []byte(body)), len(short), len(raw))
+	}
+	for _, s := range []string{"block_1", "owner", "chat_id", "评审会议", "缺少权限", "没有逐字稿", "任务字段", "仅有原始消息", `"cached":true`, `"shared":true`, `"partial":true`} {
+		if !bytes.Contains(short, []byte(s)) {
+			t.Errorf("compact fetch missing %q", s)
+		}
+	}
+	for _, mode := range []view{"", "debug", "full"} {
+		full, err := mode.render(batch, nil)
+		after, _ := json.Marshal(full)
+		if err != nil || !bytes.Equal(raw, after) {
+			t.Fatalf("%q changed original data", mode)
+		}
 	}
 }
