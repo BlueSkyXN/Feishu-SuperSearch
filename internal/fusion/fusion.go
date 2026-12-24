@@ -27,7 +27,8 @@ func TopFetchItems(candidates []kernel.Candidate, limit int, wanted func(kernel.
 	if limit <= 0 {
 		return nil
 	}
-	items := make([]kernel.FetchRequest, 0, min(limit, len(candidates)))
+	// 候选可能全部不可读或重复。按实际入选的对象增长，不按请求上限预留空间。
+	var items []kernel.FetchRequest
 	positions := map[string]int{}
 	for _, c := range candidates {
 		projection := wanted(c) & c.AvailableProjection
