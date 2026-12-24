@@ -154,6 +154,14 @@ export interface Evidence {
   url?: string;
 }
 
+export interface RelatedRead {
+  from_id: string;
+  relation: "meeting.has_minute" | "message.links_to_document";
+  to_id: string;
+  cached?: boolean;
+  error?: ErrorDetail;
+}
+
 export interface ResearchResult {
   planner: string;
   plan_result: {
@@ -169,6 +177,7 @@ export interface ResearchResult {
   artifact_pack: {
     session_id: string;
     artifacts: Artifact[];
+    related_reads?: RelatedRead[];
   };
   evidence_pack: {
     query: string;
@@ -289,6 +298,7 @@ export interface WorkspaceResult {
   partial: boolean;
   summary?: string;
   evidence: Evidence[];
+  relatedReads?: RelatedRead[];
   answer?: AskResult["answer"];
   answerer?: string;
   warnings: string[];

@@ -36,6 +36,8 @@ function sourceFailed(status: string): boolean {
 export default function App() {
   const [mode, setMode] = useState<RunMode>("search");
   const [query, setQuery] = useState("");
+  const [fetchTopK, setFetchTopK] = useState(8);
+  const [fetchRelated, setFetchRelated] = useState(0);
   const [selectedSources, setSelectedSources] = useState<Set<SourceID>>(new Set());
   const [health, setHealth] = useState<HealthSnapshot>();
   const [capabilities, setCapabilities] = useState<CapabilitySnapshot>();
@@ -55,6 +57,9 @@ export default function App() {
   const [preview, setPreview] = useState<{ candidate: Candidate; artifact?: Artifact; error?: string }>();
   const requestController = useRef<AbortController | undefined>(undefined);
   const previewRef = useRef<HTMLDivElement>(null);
+  const canReadMinutes = selectedSources.has("meetings") && selectedSources.has("minutes");
+  const canReadDocs = selectedSources.has("messages") && selectedSources.has("docs");
+  const canReadRelated = canReadMinutes || canReadDocs;
 
   const searchableSources = useMemo(() => {
     const available = new Set<SourceID>();
@@ -148,6 +153,15 @@ export default function App() {
     setProgress(undefined);
     setPreview(undefined);
     const sources = SOURCE_ORDER.filter((source) => selectedSources.has(source));
+    const workflowOptions = {
+      signal: controller.signal,
+      fetchTopK,
+      fetchRelated: canReadRelated ? fetchRelated : 0,
+      onEvent: (event: WorkflowProgressEvent) => {
+        setProgress(event);
+        if (event.message) setStatusMessage(event.message);
+      },
+    };
     try {
       if (mode === "search") {
         const demo = health?.backend === "mock";
@@ -166,13 +180,7 @@ export default function App() {
         });
         setStatusMessage(`搜索完成：${response.candidates?.length || 0} 个候选`);
       } else if (mode === "research") {
-        const response = await api.research(trimmed, sources, {
-          signal: controller.signal,
-          onEvent: (event) => {
-            setProgress(event);
-            if (event.message) setStatusMessage(event.message);
-          },
-        });
+        const response = await api.research(trimmed, sources, workflowOptions);
         setResult({
           mode,
           query: response.candidate_pack.query,
@@ -183,17 +191,12 @@ export default function App() {
           partial: response.plan_result.partial,
           summary: response.summary,
           evidence: response.evidence_pack.evidence || [],
+          relatedReads: response.artifact_pack?.related_reads,
           warnings: response.warnings || [],
         });
         setStatusMessage(`深度检索完成：${response.evidence_pack.evidence?.length || 0} 条证据`);
       } else {
-        const response = await api.ask(trimmed, sources, {
-          signal: controller.signal,
-          onEvent: (event) => {
-            setProgress(event);
-            if (event.message) setStatusMessage(event.message);
-          },
-        });
+        const response = await api.ask(trimmed, sources, workflowOptions);
         const research = response.research;
         setResult({
           mode,
@@ -205,6 +208,7 @@ export default function App() {
           partial: response.partial,
           summary: research.summary,
           evidence: research.evidence_pack.evidence || [],
+          relatedReads: research.artifact_pack?.related_reads,
           answer: response.answer,
           answerer: response.answerer,
           warnings: [...(response.warnings || []), ...(response.answer.warnings || [])],
@@ -360,7 +364,7 @@ export default function App() {
               <div>
                 <p className="eyebrow">联邦检索</p>
                 <h1 id="query-title">从本机飞书工作区查证信息</h1>
-                <p>先召回候选，再按需读取正文；AI 问答只使用 Evidence Pack。</p>
+                <p>先找资料，再按需读取原文。AI 问答只依据已读证据。</p>
               </div>
               <span className="console-index" aria-hidden="true">01</span>
             </div>
@@ -403,12 +407,14 @@ export default function App() {
                 <span className="keyboard-hint">⌘ / Ctrl + Enter</span>
               </div>
 
-              <fieldset className="source-selector">
-                <legend>搜索来源</legend>
-                <div className="source-selector-actions">
-                  <button type="button" onClick={() => setSelectedSources(new Set(searchableSources))}>选择全部</button>
-                  <button type="button" onClick={() => setSelectedSources(new Set())}>清空</button>
-                </div>
+              <fieldset className="source-selector" aria-labelledby="source-label">
+                <legend>
+                  <span id="source-label">搜索来源</span>
+                  <span className="source-selector-actions">
+                    <button type="button" onClick={() => setSelectedSources(new Set(searchableSources))}>选择全部</button>
+                    <button type="button" onClick={() => setSelectedSources(new Set())}>清空</button>
+                  </span>
+                </legend>
                 <div className="source-chips">
                   {SOURCE_ORDER.map((source) => {
                     const available = searchableSources.has(source);
@@ -435,7 +441,26 @@ export default function App() {
               </fieldset>
 
               <div className="submit-row">
-                <p>{mode === "search" ? "只返回候选，不自动读取全部正文。" : mode === "research" ? "默认读取最多 8 个高价值对象。" : "回答会同时显示 Claims 与 Citations。"}</p>
+                {mode === "search" ? <p>只返回候选，不自动读取全部正文。</p> : (
+                  <div className="read-options">
+                    <label>
+                      初次读取
+                      <select value={fetchTopK} onChange={(e) => setFetchTopK(Number(e.target.value))} disabled={loading}>
+                        {Array.from({ length: 20 }, (_, i) => <option key={i} value={i + 1}>最多 {i + 1} 个</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      关联补读
+                      <select value={canReadRelated ? fetchRelated : 0} onChange={(e) => setFetchRelated(Number(e.target.value))} aria-describedby="related-hint" disabled={loading || !canReadRelated}>
+                        <option value={0}>关闭</option>
+                        {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>最多 {n} 个</option>)}
+                      </select>
+                    </label>
+                    <p id="related-hint">{canReadRelated
+                      ? "可补读" + [canReadMinutes && "会议对应的妙记摘要", canReadDocs && "消息中的文档正文"].filter(Boolean).join("和") + "。"
+                      : "同时选择会议和妙记，或消息和文档，即可补读关联材料。"}</p>
+                  </div>
+                )}
                 <button className="primary-button" type="submit" disabled={loading || runtimeLoading}>
                   {loading ? "执行中…" : `开始${MODE_LABELS[mode]}`}
                 </button>
@@ -448,11 +473,11 @@ export default function App() {
           {result?.partial ? (
             <div className="partial-banner" role="status">
               <strong>结果为部分成功</strong>
-              <span>至少一个来源失败、超时或缺少权限。下方状态会保留具体原因，不应把当前结果视为完整覆盖。</span>
+              <span>部分检索或读取未完成，请查看下方的来源状态和提示。</span>
             </div>
           ) : null}
 
-          {result ? <SourceStatusPanel runs={result.sourceRuns} /> : null}
+          {result ? <SourceStatusPanel runs={result.sourceRuns} relatedReads={result.relatedReads} /> : null}
           {result ? <EvidencePanel result={result} /> : null}
 
           <section className="results-section" aria-labelledby="results-title">

@@ -106,6 +106,49 @@ describe("SuperFeishuSearch web app", () => {
     expect(screen.getByRole("link", { name: /文档/ })).toHaveAttribute("href", "https://example.invalid/doc-1");
   });
 
+  it("only reads related material on request and links the resulting evidence to the original hit", async () => {
+    const root = { ...candidate.ref, kind: "message", canonical_id: "feishu:mock:message:om_example", native_id: "om_example", source: "messages", url: "" };
+    const linked = {
+      ...researchResult,
+      candidate_pack: {
+        ...researchResult.candidate_pack,
+        candidates: [{ ...candidate, ref: root, kind: "message", source: "messages", title: "项目讨论群" }],
+        sources: [{ ...searchResult.sources[0], status: "empty", hit_count: 0 }],
+      },
+      artifact_pack: { ...researchResult.artifact_pack, related_reads: [{ relation: "message.links_to_document", from_id: root.canonical_id, to_id: candidate.ref.canonical_id }] },
+      evidence_pack: { ...researchResult.evidence_pack, evidence: [{ ...evidence, source_ref: root, id: "ev_root", quote: "详见项目计划" }, evidence] },
+    };
+    const fetch = installFetchRouter({ "POST /v1/research": linked, "POST /v1/ask": askResult });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitForBootstrap();
+    expect(screen.queryByLabelText("关联补读")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: /深度检索/ }));
+    const limit = screen.getByLabelText("关联补读");
+    expect(limit).toHaveValue("0");
+    expect(screen.getByLabelText("初次读取")).toHaveValue("8");
+    await user.selectOptions(screen.getByLabelText("初次读取"), "1");
+    await user.selectOptions(limit, "2");
+    await user.type(screen.getByLabelText("问题或关键词"), "项目讨论群");
+    await user.click(screen.getByRole("button", { name: "开始深度检索" }));
+    const trace = await screen.findByRole("list", { name: "关联补读记录" });
+    expect(trace).toHaveTextContent("项目讨论群");
+    expect(screen.getByText("搜索 0 条 · 补读 1 份")).toBeVisible();
+    expect(screen.getByRole("link", { name: "项目讨论群" })).toHaveAttribute("href", "#evidence-ev_root");
+    expect(screen.getByRole("link", { name: "文档正文" })).toHaveAttribute("href", "#evidence-" + evidence.id);
+    const body = (path: string) => JSON.parse(String(fetch.mock.calls.find(([url]) => url === path)?.[1]?.body));
+    expect(body("/v1/research")).toMatchObject({ fetch_top_k: 1, fetch_related: 2 });
+
+    await user.click(screen.getByLabelText("消息"));
+    expect(limit).toBeDisabled();
+    expect(limit).toHaveValue("0");
+    await user.click(screen.getByRole("radio", { name: /AI 问答/ }));
+    await user.click(screen.getByRole("button", { name: "开始AI 问答" }));
+    await screen.findByText(askResult.answer.text);
+    expect(body("/v1/ask")).not.toHaveProperty("fetch_related");
+    expect(screen.queryByRole("list", { name: "关联补读记录" })).not.toBeInTheDocument();
+  });
+
   it("shows a server progress event before the Research result", async () => {
 	let releaseResult!: () => void;
 	const gate = new Promise<void>((resolve) => { releaseResult = resolve; });
@@ -157,6 +200,9 @@ describe("SuperFeishuSearch web app", () => {
     expect(await screen.findByText(askResult.answer.text)).toBeVisible();
     expect(screen.getByText("测试环境晚交付三天")).toBeVisible();
     expect(screen.getAllByText(evidence.id).length).toBeGreaterThan(0);
+    const refs = screen.getAllByRole("link", { name: "定位证据 " + evidence.id });
+    expect(refs).toHaveLength(2);
+    for (const ref of refs) expect(ref).toHaveAttribute("href", "#evidence-" + evidence.id);
     expect(screen.getByRole("link", { name: "查看来源" })).toBeVisible();
   });
 });

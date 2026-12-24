@@ -56,6 +56,21 @@ interface StreamOptions {
   onEvent?: (event: WorkflowProgressEvent) => void;
 }
 
+interface WorkflowOptions extends StreamOptions {
+  fetchTopK?: number;
+  fetchRelated?: number;
+}
+
+function workflowBody(query: string, sources: SourceID[], options: WorkflowOptions) {
+  return {
+    query,
+    sources,
+    deep: true,
+    fetch_top_k: options.fetchTopK ?? 8,
+    ...(options.fetchRelated ? { fetch_related: options.fetchRelated } : {}),
+  };
+}
+
 interface SSEFrame {
   event: string;
   data: string;
@@ -173,21 +188,11 @@ export const api = {
       }),
     });
   },
-  research(query: string, sources: SourceID[], options: StreamOptions = {}) {
-	return streamRequest<ResearchResult>("/v1/research", {
-		query,
-		sources,
-		deep: true,
-		fetch_top_k: 8,
-	}, options);
+  research(query: string, sources: SourceID[], options: WorkflowOptions = {}) {
+    return streamRequest<ResearchResult>("/v1/research", workflowBody(query, sources, options), options);
   },
-  ask(query: string, sources: SourceID[], options: StreamOptions = {}) {
-	return streamRequest<AskResult>("/v1/ask", {
-		query,
-		sources,
-		deep: true,
-		fetch_top_k: 8,
-	}, options);
+  ask(query: string, sources: SourceID[], options: WorkflowOptions = {}) {
+    return streamRequest<AskResult>("/v1/ask", workflowBody(query, sources, options), options);
   },
   continueSearch(sessionID: string, sources: SourceID[], signal?: AbortSignal) {
     return request<SearchSnapshot>("/v1/search/continue", {
@@ -201,7 +206,8 @@ export const api = {
     });
   },
   fetchCandidate(sessionID: string, candidate: Candidate, signal?: AbortSignal) {
-    const preferred = ["summary", "content", "context", "structure", "relations", "attachments"];
+    const bodyPreview = (candidate.kind === "message" || candidate.kind === "mail") && candidate.available_projection?.includes("content");
+    const preferred = bodyPreview ? ["content", "relations"] : ["summary", "content", "context", "structure", "relations", "attachments"];
     let projection = preferred.filter((item) => candidate.available_projection?.includes(item));
     if (projection.length === 0) projection = ["content"];
     return request<ArtifactBatch>("/v1/fetch", {

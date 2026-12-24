@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, readEventStream } from "./api";
-import { researchResult } from "./test/fixtures";
+import { candidate, researchResult } from "./test/fixtures";
 
 function streamResponse(text: string, cuts: number[]): Response {
   const bytes = new TextEncoder().encode(text);
@@ -66,6 +66,15 @@ describe("SSE client", () => {
     const result = await api.research("A 项目为什么延期", ["docs"]);
     expect(result.summary).toBe(researchResult.summary);
     expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ Accept: "text/event-stream" });
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).not.toHaveProperty("fetch_related");
+  });
+
+  it("does not require optional chat metadata when previewing message text", async () => {
+    const mock = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}"));
+    vi.stubGlobal("fetch", mock);
+    await api.fetchCandidate("rs_example", { ...candidate, source: "messages", kind: "message", available_projection: ["content", "context", "relations"] });
+    const data = JSON.parse(String(mock.mock.calls[0][1]?.body));
+    expect(data.items[0].projection).toEqual(["content", "relations"]);
   });
 
   it("preserves AbortError from the stream reader", async () => {
