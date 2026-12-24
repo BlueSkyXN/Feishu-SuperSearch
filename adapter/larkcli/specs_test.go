@@ -9,6 +9,15 @@ import (
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
 
+func TestDocFolderAndWikiSpaceCannotBeCombined(t *testing.T) {
+	runner := &fakeRunner{result: CommandResult{Stdout: []byte(`{"ok":true,"data":{"results":[]}}`)}}
+	p := providerForSource(t, runner, Config{}, kernel.SourceDocs)
+	_, err := p.Search(t.Context(), kernel.ProviderSearchRequest{Query: "测试", Filters: kernel.SearchFilters{FolderTokens: []string{"fld_example"}, SpaceIDs: []string{"space_example"}}})
+	if err == nil || kernel.DetailFromError(err).Type != kernel.ErrInvalidRequest || len(runner.calls) > 0 {
+		t.Fatalf("conflicting scopes reached provider: calls=%d err=%v", len(runner.calls), err)
+	}
+}
+
 func TestSearchFiltersMatchArgumentsAcrossSources(t *testing.T) {
 	after := time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC)
 	completed := false

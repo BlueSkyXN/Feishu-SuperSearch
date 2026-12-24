@@ -66,6 +66,12 @@ func (p *Provider) Search(_ context.Context, r kernel.ProviderSearchRequest) (ke
 		if !within(raw.Timestamp, r.Filters.After, r.Filters.Before) {
 			continue
 		}
+		if p.desc.Source == kernel.SourceTasks && r.Filters.Completed != nil {
+			artifact, _ := p.artifactForRef(raw.Ref)
+			if done, ok := artifact.Metadata["completed"].(bool); !ok || done != *r.Filters.Completed {
+				continue
+			}
+		}
 		score := matchScore(strings.ToLower(raw.Title+" "+raw.Snippet), terms)
 		if score <= 0 {
 			continue
@@ -94,30 +100,29 @@ func (p *Provider) Search(_ context.Context, r kernel.ProviderSearchRequest) (ke
 		matches[i].DiscoveredBy = []kernel.Discovery{{ProviderID: p.desc.ID, Source: p.desc.Source, Rank: i + 1, Score: matches[i].NativeScore}}
 	}
 	page := paginate(matches, r.PageSize, r.Cursor)
-	page.Filters = r.Filters.Usage("after", "before")
+	if p.desc.Source == kernel.SourceTasks {
+		page.Filters = r.Filters.Usage("after", "before", "completed")
+	} else {
+		page.Filters = r.Filters.Usage("after", "before")
+	}
 	return page, nil
 }
 func (p *Provider) Query(ctx context.Context, r kernel.ProviderQueryRequest) (kernel.CandidatePage, error) {
 	query, _ := r.Filter["query"].(string)
-	page, err := p.Search(ctx, kernel.ProviderSearchRequest{Query: query, Identity: r.Identity, PageSize: r.Limit, Cursor: r.Cursor})
-	if err != nil {
-		return page, err
-	}
-	page.Filters = r.FilterUsage("query")
-	if completed, ok := r.Filter["completed"].(bool); ok {
-		page.Filters = r.FilterUsage("query", "completed")
-		out := page.Candidates[:0]
-		for _, c := range page.Candidates {
-			a, _ := p.artifactForRef(c.Ref)
-			v, _ := a.Metadata["completed"].(bool)
-			if v == completed {
-				out = append(out, c)
-			}
+	search := kernel.ProviderSearchRequest{Query: query, Identity: r.Identity, PageSize: r.Limit, Cursor: r.Cursor}
+	if raw, present := r.Filter["completed"]; present && p.desc.Source == kernel.SourceTasks {
+		done, ok := raw.(bool)
+		if !ok {
+			return kernel.CandidatePage{}, kernel.NewError(kernel.ErrInvalidRequest, "filter.completed 需要布尔值")
 		}
-		page.Candidates = out
-		page.RawCount = len(out)
+		search.Filters.Completed = &done
 	}
-	return page, nil
+	page, err := p.Search(ctx, search)
+	page.Filters = r.FilterUsage("query")
+	if search.Filters.Completed != nil {
+		page.Filters = r.FilterUsage("query", "completed")
+	}
+	return page, err
 }
 func (p *Provider) Fetch(_ context.Context, reqs []kernel.ProviderFetchRequest) ([]kernel.Artifact, error) {
 	p.mu.RLock()
@@ -130,6 +135,9 @@ func (p *Provider) Fetch(_ context.Context, reqs []kernel.ProviderFetchRequest) 
 		}
 		a = kernel.CloneJSON(a)
 		a.Projection |= r.Projection
+		if a.Projection.Has(kernel.ProjectionRelations) && len(a.Relations) == 0 {
+			a.Relations = p.relationsForRef(a.Ref, nil)
+		}
 		a.Provenance = kernel.Provenance{ProviderID: p.desc.ID, Backend: "mock", Operation: "fetch", RetrievedAt: time.Now().UTC()}
 		out = append(out, a)
 	}
@@ -138,17 +146,21 @@ func (p *Provider) Fetch(_ context.Context, reqs []kernel.ProviderFetchRequest) 
 func (p *Provider) Expand(_ context.Context, r kernel.ProviderExpandRequest) ([]kernel.Relation, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	return p.relationsForRef(r.Ref, r.Relations), nil
+}
+
+func (p *Provider) relationsForRef(ref kernel.ObjectRef, types []string) []kernel.Relation {
 	wanted := map[string]bool{}
-	for _, x := range r.Relations {
+	for _, x := range types {
 		wanted[x] = true
 	}
 	out := []kernel.Relation{}
 	for _, rel := range p.relations {
-		if rel.From.NativeID == r.Ref.NativeID && (rel.From.Kind == r.Ref.Kind || rel.From.Kind == "" || r.Ref.Kind == "") && (len(wanted) == 0 || wanted[rel.Type]) {
+		if rel.From.NativeID == ref.NativeID && (rel.From.Kind == ref.Kind || rel.From.Kind == "" || ref.Kind == "") && (len(wanted) == 0 || wanted[rel.Type]) {
 			out = append(out, kernel.CloneJSON(rel))
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (p *Provider) artifactForRef(ref kernel.ObjectRef) (kernel.Artifact, bool) {
@@ -182,10 +194,7 @@ func paginate(items []kernel.Candidate, size int, cursor string) kernel.Candidat
 	if offset > len(items) {
 		offset = len(items)
 	}
-	end := offset + size
-	if end > len(items) {
-		end = len(items)
-	}
+	end := offset + min(size, len(items)-offset)
 	next := ""
 	more := end < len(items)
 	if more {
@@ -210,7 +219,10 @@ func decodeCursor(s string) int {
 	if err != nil {
 		return 0
 	}
-	n, _ := strconv.Atoi(string(b))
+	n, err := strconv.Atoi(string(b))
+	if err != nil || n < 0 {
+		return 0
+	}
 	return n
 }
 func tokenize(q string) []string {

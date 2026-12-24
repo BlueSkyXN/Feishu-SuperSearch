@@ -45,6 +45,45 @@ func TestCLIResearchShallowAndFilterCoverage(t *testing.T) {
 	}
 }
 
+func TestWorkflowCLISharesSearchFiltersAndLimits(t *testing.T) {
+	t.Setenv("SFS_STORAGE_TYPE", "memory")
+	for _, command := range []string{"research", "ask"} {
+		var w, ew bytes.Buffer
+		err := run(t.Context(), []string{"--config", "../../config.demo.json", "--output", "json", command, "项目", "--sources", "tasks", "--person-ids", "ou_a,ou_b", "--completed=false", "--after", "2020-01-01", "--max-fetches", "1", "--max-calls", "4"}, &w, &ew)
+		if err != nil {
+			t.Fatalf("%s: %v %.100s", command, err, ew.String())
+		}
+		var result research.Result
+		if command == "ask" {
+			var body struct {
+				Research research.Result `json:"research"`
+			}
+			if err := json.Unmarshal(w.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			result = body.Research
+		} else if err := json.Unmarshal(w.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		var req kernel.SearchRequest
+		if len(result.Plan.Nodes) == 0 || json.Unmarshal(result.Plan.Nodes[0].Request, &req) != nil || req.Filters.Completed == nil || *req.Filters.Completed || req.Filters.After == nil || !slices.Equal(req.Filters.PersonIDs, []string{"ou_a", "ou_b"}) || result.PlanResult.Budget.MaxCalls != 4 || result.PlanResult.Budget.FetchesUsed != 1 {
+			t.Fatalf("%s filters=%+v budget=%+v", command, req.Filters, result.PlanResult.Budget)
+		}
+	}
+}
+
+func TestCLIQueryPrintsStatusAndCursorWithoutQueryText(t *testing.T) {
+	t.Setenv("SFS_STORAGE_TYPE", "memory")
+	var w, ew bytes.Buffer
+	if err := run(t.Context(), []string{"--backend", "mock", "query", "--source", "tasks", "--limit", "1", "--filter", `{"completed":false}`}, &w, &ew); err != nil {
+		t.Fatal(err)
+	}
+	text := w.String()
+	if strings.Contains(text, "<nil>") || !strings.Contains(text, "--cursor") || !strings.Contains(text, "hits=1") || strings.Contains(text, "raw 0,") {
+		t.Fatalf("query presentation: %s", text)
+	}
+}
+
 func TestIsLoopbackListen(t *testing.T) {
 	tests := []struct {
 		address string

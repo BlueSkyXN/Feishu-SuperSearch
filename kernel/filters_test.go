@@ -3,7 +3,17 @@ package kernel
 import (
 	"slices"
 	"testing"
+	"time"
 )
+
+func TestSearchRejectsReversedTimeWindow(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(-time.Hour)
+	r := SearchRequest{Query: "评审", Filters: SearchFilters{After: &start, Before: &end}}
+	if r.WithDefaults().Validate() == nil {
+		t.Fatal("accepted before earlier than after")
+	}
+}
 
 func TestFilterUsageIncludesExplicitFalseAndSortedNamesOnly(t *testing.T) {
 	completed := false

@@ -78,7 +78,9 @@ sfs search QUERY [参数]
 | `--chat-ids LIST` | 消息和文档搜索涉及的群 ID，逗号分隔 |
 | `--completed=true\|false` | 筛选任务完成状态。省略时不限制状态 |
 | `--doc-types LIST` | `docx,wiki,sheet` 等 |
-| `--mine` | 仅我的对象 |
+| `--folder-tokens LIST` | 限定文档文件夹，与 `--space-ids` 互斥 |
+| `--space-ids LIST` | 限定知识空间，与 `--folder-tokens` 互斥 |
+| `--mine` | 文档所有者为当前用户 |
 | `--only-title` | 仅标题匹配 |
 | `--deadline DURATION` | 总时限，例如 `8s` |
 | `--max-calls N` | 最大上游调用 |
@@ -294,6 +296,8 @@ sfs research QUERY [参数]
 | `--planner-command PATH` | 空 | 外部 Planner 命令 |
 | `--planner-args-json JSON` | 空 | 外部 Planner 参数数组 |
 | `--planner-timeout DURATION` | 配置值 | Planner 时限 |
+
+`research` 和 `ask` 也接受 `search` 的时间、人员、群、文档范围和任务状态过滤条件，以及 `--max-calls`、`--pages`、`--max-fetches` 和 `--max-bytes`。例如 `--completed=false` 只在支持任务状态筛选的来源上生效，其他来源会报告未应用的条件。
 
 ```bash
 sfs --backend mock research \

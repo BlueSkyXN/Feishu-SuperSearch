@@ -194,6 +194,9 @@ func searchFilterUsage(source kernel.SourceID, f kernel.SearchFilters) *kernel.F
 }
 
 func docsSearchArgs(r kernel.ProviderSearchRequest) ([]string, error) {
+	if len(r.Filters.FolderTokens) > 0 && len(r.Filters.SpaceIDs) > 0 {
+		return nil, kernel.NewError(kernel.ErrInvalidRequest, "folder_tokens 和 space_ids 不能同时使用")
+	}
 	a := []string{"drive", "+search", "--query", r.Query}
 	a = commonPage(a, min(r.PageSize, 20), r.Cursor)
 	f := r.Filters

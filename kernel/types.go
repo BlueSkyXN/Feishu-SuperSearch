@@ -392,6 +392,9 @@ func (r SearchRequest) Validate() error {
 	if r.Limit < 0 || r.LimitPerSource < 0 {
 		return fmt.Errorf("limits must not be negative")
 	}
+	if r.Filters.After != nil && r.Filters.Before != nil && !r.Filters.After.Before(*r.Filters.Before) {
+		return fmt.Errorf("after 必须早于 before")
+	}
 	switch r.Strategy.Profile {
 	case "fast", "balanced", "deep":
 	default:
