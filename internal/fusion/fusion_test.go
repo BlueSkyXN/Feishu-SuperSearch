@@ -8,6 +8,25 @@ import (
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
 
+func TestTopFetchItemsCombinesReadableFieldsWithoutChangingOrder(t *testing.T) {
+	doc := kernel.Candidate{Ref: kernel.ObjectRef{ScopeKey: "s", NativeID: "a", Kind: kernel.KindDocument}, Kind: kernel.KindDocument, AvailableProjection: kernel.ProjectionContent}
+	other := doc
+	other.Ref.NativeID = "b"
+	more := doc
+	more.Ref.CanonicalID = kernel.BuildCanonicalID("s", doc.Kind, "a")
+	more.AvailableProjection = kernel.ProjectionStructure | kernel.ProjectionAttachments
+	want := func(kernel.Candidate) kernel.ProjectionSet {
+		return kernel.ProjectionContent | kernel.ProjectionStructure
+	}
+	got := TopFetchItems([]kernel.Candidate{{AvailableProjection: kernel.ProjectionContent}, doc, other, more}, 1, want)
+	if len(got) != 1 || got[0].Ref.NativeID != "a" || got[0].Projection != kernel.ProjectionContent|kernel.ProjectionStructure {
+		t.Fatalf("selection=%+v", got)
+	}
+	if got := TopFetchItems([]kernel.Candidate{doc}, 0, want); len(got) != 0 {
+		t.Fatalf("unexpected reads: %v", got)
+	}
+}
+
 func TestFuseRecencyUsesOneReferenceTime(t *testing.T) {
 	now := time.Now().UTC()
 	timestamp := now.Add(-time.Hour)

@@ -243,6 +243,18 @@ func TestServiceRejectsMismatchedRerankAndSkipsUnfetchableCandidates(t *testing.
 	}
 }
 
+func TestRerankedReadsFillTopKAfterSkippingUnreadableAndDuplicateObjects(t *testing.T) {
+	k := &researchKernel{}
+	hidden := researchCandidate("table", kernel.KindBase, 0)
+	doc := researchCandidate("doc", kernel.KindDocument, kernel.ProjectionContent)
+	message := researchCandidate("message", kernel.KindMessage, kernel.ProjectionContent)
+	req := Request{UserRequest: planner.UserRequest{Deep: true, FetchTopK: 2}}
+	_, _ = (Service{Kernel: k}).fetchReranked(t.Context(), req, "session", []kernel.Candidate{hidden, doc, doc, message}, []kernel.Artifact{{Ref: doc.Ref}})
+	if len(k.fetchRequests) != 1 || len(k.fetchRequests[0].Items) != 1 || k.fetchRequests[0].Items[0].Ref.NativeID != "message" {
+		t.Fatalf("expected one new message read: %+v", k.fetchRequests)
+	}
+}
+
 func TestPreferredProjectionByKind(t *testing.T) {
 	tests := []struct {
 		kind      kernel.ObjectKind

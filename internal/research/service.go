@@ -10,6 +10,7 @@ import (
 
 	"github.com/BlueSkyXN/Feishu-SuperSearch/ai"
 	budgetctl "github.com/BlueSkyXN/Feishu-SuperSearch/internal/budget"
+	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/fusion"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/planner"
 	rulesplanner "github.com/BlueSkyXN/Feishu-SuperSearch/planner/rules"
@@ -535,12 +536,6 @@ func invalidPlan(nodeID, message string) error {
 
 func (s Service) fetchReranked(ctx context.Context, req Request, sessionID string, candidates []kernel.Candidate, artifacts []kernel.Artifact) ([]kernel.Artifact, []string) {
 	limit := normalizedResearchFetchTopK(req.UserRequest, req.Budget)
-	// Clamp the request-derived limit at the allocation site: it can never
-	// legitimately exceed the candidate list, and normalizedResearchFetchTopK
-	// already bounds it by the fetch budget.
-	if limit > len(candidates) {
-		limit = len(candidates)
-	}
 	existing := map[string]bool{}
 	for _, artifact := range artifacts {
 		key := artifact.Ref.CanonicalID
@@ -549,20 +544,16 @@ func (s Service) fetchReranked(ctx context.Context, req Request, sessionID strin
 		}
 		existing[key] = true
 	}
-	items := make([]kernel.FetchRequest, 0, limit)
-	for _, candidate := range candidates[:limit] {
-		key := candidate.Ref.CanonicalID
+	top := fusion.TopFetchItems(candidates, limit, preferredProjection)
+	items := top[:0]
+	for _, item := range top {
+		key := item.Ref.CanonicalID
 		if key == "" {
-			key = candidate.Ref.NativeID
+			key = item.Ref.NativeID
 		}
-		if existing[key] {
-			continue
+		if !existing[key] {
+			items = append(items, item)
 		}
-		projection := preferredProjection(candidate)
-		if projection == 0 {
-			continue
-		}
-		items = append(items, kernel.FetchRequest{Ref: candidate.Ref, Projection: projection})
 	}
 	if len(items) == 0 {
 		return nil, nil

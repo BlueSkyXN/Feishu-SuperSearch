@@ -114,6 +114,89 @@ func newWorkflowEngineWithStore(t *testing.T, p *workflowProvider, storeKind, pa
 	return e, path
 }
 
+func TestOversizedPagesDoNotPublishOrPersistCandidates(t *testing.T) {
+	for _, op := range []string{"search", "query"} {
+		for _, store := range []string{"memory", "sqlite"} {
+			t.Run(op+"/"+store, func(t *testing.T) {
+				e, _ := newWorkflowEngine(t, &workflowProvider{}, store)
+				ctx := t.Context()
+				budget := kernel.SearchBudget{MaxBytes: 1, MaxPagesPerSource: 1}
+				var sid string
+				var count int
+				var run kernel.SourceRun
+				var err error
+				if op == "search" {
+					req := workflowSearch("body", "")
+					req.Budget = budget
+					var snap kernel.SearchSnapshot
+					snap, err = e.Search(ctx, req)
+					sid, count = snap.SessionID, len(snap.Candidates)
+					if len(snap.Sources) != 1 {
+						t.Fatalf("sources=%v", snap.Sources)
+					}
+					run = snap.Sources[0]
+				} else {
+					var snap kernel.QuerySnapshot
+					snap, err = e.Query(ctx, kernel.QueryRequest{Source: kernel.SourceDocs, Budget: budget})
+					sid, count, run = snap.SessionID, len(snap.Candidates), snap.SourceRun
+					if snap.Continuation != nil {
+						t.Error("oversized query advanced cursor")
+					}
+				}
+				if err == nil || kernel.DetailFromError(err).Type != kernel.ErrBudgetExhausted || count != 0 || run.Status != kernel.StatusBudget || run.HitCount != 0 || run.Pages != 0 {
+					t.Errorf("oversized %s published %d results, run=%+v err=%v", op, count, run, err)
+				}
+				stored, err := e.Session(ctx, sid, kernel.Identity{})
+				if err != nil || len(stored.Candidates) != 0 || stored.Budget.BytesUsed != 0 || stored.Budget.CallsUsed != 1 {
+					t.Errorf("stored=%d budget=%+v err=%v", len(stored.Candidates), stored.Budget, err)
+				}
+				for _, ev := range stored.Events {
+					if ev.Type == kernel.EventCandidateUpsert {
+						t.Fatal("rejected candidate escaped through events")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSharedFetchChecksEachCallersByteBudget(t *testing.T) {
+	p := &countingBatchProvider{delay: 75 * time.Millisecond}
+	e := newBatchEngine(t, p)
+	defer e.Close()
+	start := make(chan struct{})
+	type outcome struct {
+		budget int64
+		batch  kernel.ArtifactBatch
+		err    error
+	}
+	results := make(chan outcome, 2)
+	for _, n := range []int64{1, 100000} {
+		go func() {
+			<-start
+			b, err := e.Fetch(t.Context(), kernel.FetchBatchRequest{Budget: kernel.SearchBudget{MaxBytes: n}, Items: []kernel.FetchRequest{{Ref: batchRef("same"), Projection: kernel.ProjectionContent}}})
+			results <- outcome{n, b, err}
+		}()
+	}
+	close(start)
+	for range 2 {
+		got := <-results
+		if got.err != nil || len(got.batch.Items) != 1 {
+			t.Fatalf("fetch: %+v", got)
+		}
+		item := got.batch.Items[0]
+		if got.budget == 1 && (item.Artifact != nil || item.Error == nil || item.Error.Type != kernel.ErrBudgetExhausted) {
+			t.Errorf("small budget returned artifact=%v err=%v", item.Artifact != nil, item.Error)
+		}
+		if got.budget > 1 && (item.Artifact == nil || item.Error != nil || got.batch.Budget.BytesUsed == 0) {
+			t.Errorf("large budget lost result or charge: artifact=%v err=%v bytes=%v", item.Artifact != nil, item.Error, got.batch.Budget.BytesUsed)
+		}
+	}
+	if p.calls() != 1 {
+		t.Fatalf("provider calls=%d", p.calls())
+	}
+}
+
 func TestConcurrentSearchPublishesCoherentPagingState(t *testing.T) {
 	for _, storeKind := range []string{"memory", "sqlite"} {
 		t.Run(storeKind, func(t *testing.T) {

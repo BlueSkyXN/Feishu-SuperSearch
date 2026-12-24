@@ -314,10 +314,10 @@ func (e *Engine) searchOne(ctx context.Context, rec *session.Record, req kernel.
 			}
 		}
 	}
-	if err == nil && !budget.AddBytes(encodedSize(page)) {
+	if (err == nil || len(page.Candidates) > 0) && !budget.AddBytes(encodedSize(page)) {
 		err = &kernel.ErrorDetail{Type: kernel.ErrBudgetExhausted, ProviderID: result.provider, Source: source, Message: "search response exceeded byte budget"}
-		page.HasMore = false
-		page.NextCursor = ""
+		// 拒收整页，避免把超出预算的候选交给下游节点、事件流或会话。
+		page = kernel.CandidatePage{}
 	}
 	result.page = page
 	result.run.Filters = page.Filters

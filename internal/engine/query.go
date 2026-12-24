@@ -49,13 +49,13 @@ func (e *Engine) Query(ctx context.Context, req kernel.QueryRequest) (kernel.Que
 	oneCtx, oneCancel := context.WithTimeout(callCtx, e.cfg.ProviderTimeout)
 	page, err := q.Query(oneCtx, kernel.ProviderQueryRequest{Container: req.Container, Filter: req.Filter, Sort: req.Sort, Identity: req.Identity, Limit: req.Limit, Cursor: req.Cursor, SessionID: rec.ID})
 	oneCancel()
-	if err == nil && !budget.AddBytes(encodedSize(page)) {
+	if (err == nil || len(page.Candidates) > 0) && !budget.AddBytes(encodedSize(page)) {
 		err = &kernel.ErrorDetail{Type: kernel.ErrBudgetExhausted, ProviderID: p.Descriptor().ID, Source: req.Source, Message: "query response exceeded byte budget"}
-		page.HasMore = false
-		page.NextCursor = ""
+		page = kernel.CandidatePage{}
 	}
 	run := kernel.SourceRun{ProviderID: p.Descriptor().ID, Source: req.Source, Filters: page.Filters, Pages: 1, ElapsedMS: time.Since(started).Milliseconds()}
 	if err != nil {
+		run.Pages = 0
 		run.Status = statusForError(err)
 		run.Error = kernel.DetailFromError(err)
 	} else if len(page.Candidates) == 0 {

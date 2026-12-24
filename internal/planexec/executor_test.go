@@ -463,13 +463,21 @@ func TestMapFetchSkipsUnreadableCandidatesAndFillsTopK(t *testing.T) {
 		captured = request
 		return kernel.ArtifactBatch{SessionID: "sid"}, nil
 	}}
-	deps := map[string]kernel.NodeResult{"search": {Candidates: []kernel.Candidate{base, doc, msg, extra}}}
+	// Two search nodes found the same document. It must not crowd the message out of top_k.
+	deps := map[string]kernel.NodeResult{
+		"first":  {Candidates: []kernel.Candidate{base, doc}},
+		"second": {Candidates: []kernel.Candidate{doc, msg, extra}},
+	}
 	New(k, 1).executeNode(context.Background(), kernel.RetrievalPlan{}, kernel.PlanNode{ID: "map", Op: kernel.PlanMapFetch, Request: json.RawMessage(`{"top_k":2}`)}, deps, "sid")
 	if len(captured.Items) != 2 || captured.Items[0].Ref.NativeID != "doc" || captured.Items[1].Ref.NativeID != "msg" {
 		t.Fatalf("items=%+v", captured.Items)
 	}
 	if captured.Items[0].Projection != kernel.ProjectionContent {
 		t.Fatalf("doc projection=%v, want only the available content", captured.Items[0].Projection.Strings())
+	}
+	New(k, 1).executeNode(t.Context(), kernel.RetrievalPlan{}, kernel.PlanNode{ID: "capped", Op: kernel.PlanMapFetch, MaxItems: 1, Request: json.RawMessage(`{"top_k":3,"max_items":3}`)}, deps, "sid")
+	if len(captured.Items) != 1 || captured.Items[0].Ref.NativeID != "doc" {
+		t.Fatalf("node max_items ignored, got %d items", len(captured.Items))
 	}
 }
 

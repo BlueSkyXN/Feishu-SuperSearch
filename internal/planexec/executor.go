@@ -449,7 +449,7 @@ func (e *Executor) executeNode(ctx context.Context, plan kernel.RetrievalPlan, n
 		if err := json.Unmarshal(node.Request, &r); err != nil {
 			return failed(node.ID, err), sessionID
 		}
-		if r.MaxItems <= 0 {
+		if node.MaxItems > 0 && (r.MaxItems <= 0 || node.MaxItems < r.MaxItems) {
 			r.MaxItems = node.MaxItems
 		}
 		if r.MaxItems <= 0 {
@@ -458,16 +458,7 @@ func (e *Executor) executeNode(ctx context.Context, plan kernel.RetrievalPlan, n
 		if r.TopK <= 0 || r.TopK > r.MaxItems {
 			r.TopK = r.MaxItems
 		}
-		// Read the top_k candidates that can be read, asking each only for the
-		// wanted projections it declares available. A candidate with no
-		// available projection (for example a Base found by docs search) or
-		// none of the wanted ones is skipped and the next candidate takes its
-		// place, as in research's rerank refetch.
-		items := []kernel.FetchRequest{}
-		for _, c := range depCandidates(deps) {
-			if len(items) == r.TopK {
-				break
-			}
+		items := fusion.TopFetchItems(depCandidates(deps), r.TopK, func(c kernel.Candidate) kernel.ProjectionSet {
 			p := r.ProjectionByKind[c.Kind]
 			if p == 0 {
 				p = r.DefaultProjection
@@ -475,11 +466,8 @@ func (e *Executor) executeNode(ctx context.Context, plan kernel.RetrievalPlan, n
 			if p == 0 {
 				p = defaultProjection(c.Kind)
 			}
-			if p &= c.AvailableProjection; p == 0 {
-				continue
-			}
-			items = append(items, kernel.FetchRequest{Ref: c.Ref, Projection: p})
-		}
+			return p
+		})
 		if len(items) == 0 {
 			base.State = kernel.NodeEmpty
 			return base, sessionID

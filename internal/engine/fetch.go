@@ -106,6 +106,10 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 	}
 
 	apply := func(work fetchWork, artifact kernel.Artifact, fetchErr error, shared bool) {
+		// 共享上游读取，但每个调用方按自己的剩余字节和截止时间接收结果。
+		if fetchErr == nil && !budget.AddBytes(encodedSize(artifact)) {
+			fetchErr = &kernel.ErrorDetail{Type: kernel.ErrBudgetExhausted, ProviderID: work.provider.Descriptor().ID, Source: work.provider.Descriptor().Source, Message: "artifact exceeded byte budget"}
+		}
 		if fetchErr != nil {
 			results[work.index] = kernel.ArtifactResult{Ref: work.req.Ref, Error: kernel.DetailFromError(fetchErr), Shared: shared}
 			return
@@ -240,8 +244,6 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 						}
 					} else if validationErr := validateFetchedArtifact(work.provider.Descriptor(), work.req, artifact); validationErr != nil {
 						itemErr = validationErr
-					} else if !budget.AddBytes(encodedSize(artifact)) {
-						itemErr = &kernel.ErrorDetail{Type: kernel.ErrBudgetExhausted, ProviderID: work.provider.Descriptor().ID, Source: work.provider.Descriptor().Source, Message: "artifact exceeded byte budget"}
 					}
 					work.complete(artifact, itemErr)
 					apply(work, artifact, itemErr, false)

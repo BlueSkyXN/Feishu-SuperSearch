@@ -21,6 +21,36 @@ type Config struct {
 	ReferenceTime time.Time
 }
 
+// TopFetchItems 按候选顺序选取可读的不同对象，避免重复命中和不可读对象占用名额。
+// 投影偏好由调用方提供，保留首次入选的顺序，合并后续命中声明的可读字段。
+func TopFetchItems(candidates []kernel.Candidate, limit int, wanted func(kernel.Candidate) kernel.ProjectionSet) []kernel.FetchRequest {
+	if limit <= 0 {
+		return nil
+	}
+	items := make([]kernel.FetchRequest, 0, min(limit, len(candidates)))
+	positions := map[string]int{}
+	for _, c := range candidates {
+		projection := wanted(c) & c.AvailableProjection
+		if projection.Empty() {
+			continue
+		}
+		key := c.Ref.CanonicalID
+		if key == "" {
+			if c.Ref.NativeID == "" {
+				continue
+			}
+			key = kernel.BuildCanonicalID(c.Ref.ScopeKey, c.Kind, c.Ref.NativeID)
+		}
+		if pos, ok := positions[key]; ok {
+			items[pos].Projection |= projection
+		} else if len(items) < limit {
+			positions[key] = len(items)
+			items = append(items, kernel.FetchRequest{Ref: c.Ref, Projection: projection})
+		}
+	}
+	return items
+}
+
 func DefaultWeights() map[kernel.SourceID]float64 {
 	return map[kernel.SourceID]float64{
 		kernel.SourceDocs: 1.20, kernel.SourceMessages: 1.20, kernel.SourceMinutes: 1.10,

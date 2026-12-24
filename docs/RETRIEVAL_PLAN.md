@@ -194,7 +194,7 @@ Schema：[`api/retrieval-plan.schema.json`](../api/retrieval-plan.schema.json)�
 
 ### `map_fetch`
 
-从上游 Candidate 中取前 N 项，按其 ObjectRef 生成 Fetch：
+按上游候选顺序选择前 N 个可读取的不同对象。重复命中合并其可读字段，无法读取所需字段的候选不占用名额。
 
 ```json
 {
@@ -203,12 +203,17 @@ Schema：[`api/retrieval-plan.schema.json`](../api/retrieval-plan.schema.json)�
   "depends_on": ["search_all"],
   "max_items": 6,
   "request": {
-    "projection": ["summary", "content", "context"]
+    "top_k": 6,
+    "default_projection": ["content"],
+    "projection_by_kind": {
+      "message": ["content", "relations"],
+      "minute": ["summary"]
+    }
   }
 }
 ```
 
-该节点仍受 Provider BatchLimit、全局并发、`max_fetches` 和 `max_bytes` 限制。
+`request.top_k` 不能突破节点 `max_items` 和 `request.max_items` 中较小的上限。两处都没指定上限时，默认最多读取 8 个对象。该节点仍受 Provider BatchLimit、全局并发、`max_fetches` 和 `max_bytes` 限制。
 
 ## 5. Search → Fetch 示例
 
