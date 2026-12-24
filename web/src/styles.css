@@ -855,6 +855,29 @@ button:disabled {
   border-radius: 0 8px 8px 0;
 }
 
+.summary-details {
+  margin-top: 14px;
+}
+
+.summary-details summary {
+  padding: 6px 0;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.summary-details[open] summary {
+  margin-bottom: 8px;
+}
+
+.answer-text a {
+  color: var(--accent);
+  font-size: 13px;
+  white-space: nowrap;
+  text-underline-offset: 3px;
+}
+
 .partial-note {
   color: var(--warning);
   font-size: 12px;
@@ -884,10 +907,10 @@ button:disabled {
 }
 
 .evidence-ids,
-.citation-id,
-.evidence-id {
+.citation-id {
   color: var(--accent);
-  font: 11px/1.5 "Geist Mono", SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
@@ -964,6 +987,9 @@ button:disabled {
 }
 
 .evidence-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   padding: 16px;
   background: var(--raised);
   border: 1px solid var(--border-subtle);
@@ -973,15 +999,32 @@ button:disabled {
 .evidence-meta,
 .evidence-card footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
-.evidence-card blockquote {
+.evidence-meta strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.evidence-meta > :last-child {
+  margin-left: auto;
+}
+
+.evidence-card footer {
+  justify-content: space-between;
+  margin-top: auto;
+  font-size: 11px;
+}
+
+.evidence-card blockquote,
+.evidence-todo {
   margin: 14px 0;
   color: var(--text);
   font-size: 14px;
@@ -989,7 +1032,7 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
-.evidence-card footer a {
+.evidence-meta a {
   color: var(--accent);
   font-weight: 500;
   text-underline-offset: 3px;

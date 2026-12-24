@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -89,6 +89,94 @@ describe("SuperFeishuSearch web app", () => {
     expect(screen.getByText("缺少消息读取权限")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "读取预览" }));
     expect(await screen.findByText("测试环境交付延迟三天。")).toBeVisible();
+  });
+
+  it("keeps partial minute todos readable without inventing a completion state", async () => {
+    installFetchRouter({
+      "POST /v1/search": searchResult,
+      "POST /v1/fetch": {
+        items: [{
+          error: { message: "缺少逐字稿" },
+          artifact: {
+            projection: ["summary"],
+            summary: { todos: [
+              { content: "复核里程碑", assignees: ["张三", "王五"] },
+              { text: "确认清单", assignee: "李四", due: "周五", completed: false },
+            ] },
+          },
+        }],
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitForBootstrap();
+    await user.type(screen.getByLabelText("问题或关键词"), "评审会");
+    await user.click(screen.getByRole("button", { name: "开始搜索" }));
+    await user.click(await screen.findByRole("button", { name: "读取预览" }));
+    expect(await screen.findByText("缺少逐字稿")).toBeVisible();
+    expect(screen.getByText("复核里程碑（负责人：张三、王五）")).toBeVisible();
+    expect(screen.getByText("确认清单（负责人：李四，截止：周五，未完成）")).toBeVisible();
+    expect(screen.queryByText("该对象没有返回可预览的正文。")).not.toBeInTheDocument();
+  });
+
+  it("does not reopen a closed preview when the old response arrives", async () => {
+    let release!: (r: Response) => void;
+    const late = new Promise<Response>((resolve) => { release = resolve; });
+    const fetch = installFetchRouter({ "POST /v1/search": searchResult, "POST /v1/fetch": () => late });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitForBootstrap();
+    await user.type(screen.getByLabelText("问题或关键词"), "旧结果");
+    await user.click(screen.getByRole("button", { name: "开始搜索" }));
+    await user.click(await screen.findByRole("button", { name: "读取预览" }));
+    await user.click(screen.getByRole("button", { name: "关闭预览" }));
+    await act(async () => release(response({ items: [{ artifact: { chunks: [{ text: "迟到的正文" }] } }] })));
+    expect(screen.queryByText("迟到的正文")).not.toBeInTheDocument();
+    expect(fetch.mock.calls.find(([url]) => url === "/v1/fetch")?.[1]?.signal?.aborted).toBe(true);
+    expect(screen.getByRole("button", { name: "读取预览" })).toBeEnabled();
+  });
+
+  it("does not replace current candidates with a cancelled page", async () => {
+    let release!: (r: Response) => void;
+    const late = new Promise<Response>((resolve) => { release = resolve; });
+    const fetch = installFetchRouter({
+      "POST /v1/search": { ...searchResult, continuations: [{ source: "docs", cursor: "next", has_more: true }] },
+      "POST /v1/search/continue": () => late,
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitForBootstrap();
+    await user.type(screen.getByLabelText("问题或关键词"), "项目");
+    await user.click(screen.getByRole("button", { name: "开始搜索" }));
+    await user.click(await screen.findByRole("button", { name: /继续加载/ }));
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    await act(async () => release(response({ ...searchResult, candidates: [{ ...candidate, title: "已取消的下一页" }] })));
+    expect(screen.queryByText("已取消的下一页")).not.toBeInTheDocument();
+    expect(screen.getByText(candidate.title)).toBeVisible();
+    expect(fetch.mock.calls.find(([url]) => url === "/v1/search/continue")?.[1]?.signal?.aborted).toBe(true);
+    expect(screen.getByRole("button", { name: /继续加载/ })).toBeEnabled();
+  });
+
+  it("restores the latest search and its continuation when opening a session", async () => {
+    const snapshot = {
+      id: "rs_saved", created_at: "2026-07-30T00:00:00Z", request: { query: "已保存的查询" },
+      candidates: [candidate, { ...candidate, title: "上次遗留对象", ref: { ...candidate.ref, canonical_id: "older" } }],
+      latest_search_candidate_ids: [candidate.ref.canonical_id],
+      frontiers: { docs: { source: "docs", cursor: "next", has_more: true } },
+    };
+    installFetchRouter({
+      "GET /v1/sessions": { sessions: [snapshot] },
+      "GET /v1/sessions/rs_saved": snapshot,
+      "POST /v1/search/continue": { ...searchResult, candidates: [{ ...candidate, title: "已恢复的下一页" }] },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitForBootstrap();
+    await user.click(await screen.findByRole("button", { name: /^已保存的查询/ }));
+    expect(await screen.findByText(candidate.title)).toBeVisible();
+    expect(screen.queryByText("上次遗留对象")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /继续加载 1 个来源/ }));
+    expect(await screen.findByText("已恢复的下一页")).toBeVisible();
   });
 
   it("renders Research evidence with a source citation", async () => {
@@ -200,7 +288,7 @@ describe("SuperFeishuSearch web app", () => {
     expect(await screen.findByText(askResult.answer.text)).toBeVisible();
     expect(screen.getByText("测试环境晚交付三天")).toBeVisible();
     expect(screen.getAllByText(evidence.id).length).toBeGreaterThan(0);
-    const refs = screen.getAllByRole("link", { name: "定位证据 " + evidence.id });
+    const refs = screen.getAllByRole("link", { name: "定位证据 1" });
     expect(refs).toHaveLength(2);
     for (const ref of refs) expect(ref).toHaveAttribute("href", "#evidence-" + evidence.id);
     expect(screen.getByRole("link", { name: "查看来源" })).toBeVisible();

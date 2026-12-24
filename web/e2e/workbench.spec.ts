@@ -52,7 +52,33 @@ test("深度检索展示可追溯 Evidence", async ({ page }) => {
   await page.getByRole("button", { name: "开始深度检索" }).click();
   await expect(page.getByRole("heading", { name: "证据整理" })).toBeVisible();
   await expect(page.locator(".evidence-id").first()).toContainText("ev_");
+  await page.getByText("查看文本摘要", { exact: true }).click();
   await expect(page.getByText(/基于已读取内容/).first()).toBeVisible();
+});
+
+test("手机上可以从会议追到妙记决议并核对待办", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("radio", { name: /深度检索/ }).click();
+  await page.getByRole("button", { name: "清空", exact: true }).click();
+  await page.getByText("会议", { exact: true }).first().click();
+  const related = page.getByRole("combobox", { name: "关联补读" });
+  await expect(related).toBeDisabled();
+  await page.getByText("妙记", { exact: true }).first().click();
+  await expect(related).toHaveValue("0");
+  await page.getByRole("combobox", { name: "初次读取" }).selectOption("1");
+  await related.selectOption("1");
+  await page.getByLabel("问题或关键词").fill("评审会");
+  await page.getByRole("button", { name: "开始深度检索" }).click();
+  const path = page.getByRole("list", { name: "关联补读记录" });
+  await expect(path).toContainText("A 项目上线评审会");
+  await path.getByRole("link", { name: "妙记摘要" }).click();
+  const target = page.locator(".evidence-card:target");
+  await expect(target).toContainText("最终决策由张三确认");
+  await expect(target).toBeFocused();
+  await expect(page.locator(".evidence-grid")).toContainText("负责人：张三，未完成");
+  await expect(page.getByText("搜索 0 条 · 补读 1 份")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 
 test("离线 Demo 完成 Ask、Claim 与 Citation 全流程", async ({ page }) => {
@@ -66,7 +92,11 @@ test("离线 Demo 完成 Ask、Claim 与 Citation 全流程", async ({ page }) =
   await expect(page.getByText(/这是离线演示回答/)).toBeVisible();
   await expect(page.getByRole("heading", { name: "可核验结论" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "引用", exact: true })).toBeVisible();
-  await expect(page.locator(".citation-id").first()).toContainText("ev_");
+  const citation = page.locator(".citation-id a").first();
+  await expect(citation).toContainText("证据 1");
+  await citation.click();
+  await expect(page.locator(".evidence-card:target .evidence-id")).toContainText("ev_");
+  await expect(page.locator(".answer-text a").first()).toHaveAttribute("href", await citation.getAttribute("href") as string);
   await expect(page.getByText(/离线 Demo Answerer/)).toBeVisible();
 });
 

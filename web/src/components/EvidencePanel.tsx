@@ -29,12 +29,14 @@ export function EvidencePanel({ result }: EvidencePanelProps) {
   const hasResearch = Boolean(result.summary || result.evidence.length);
   if (!hasAnswer && !hasResearch && result.warnings.length === 0) return null;
 
-  const evidenceIDs = new Set(result.evidence.map((item) => item.id));
-  function evidenceRef(id: string) {
-    return evidenceIDs.has(id)
-      ? <a key={id} href={"#evidence-" + id} aria-label={"定位证据 " + id}>{id}</a>
-      : <span key={id}>{id}</span>;
+  const numbers = new Map(result.evidence.map((item, index) => [item.id, index + 1]));
+  function evidenceRef(id: string, index = 0) {
+    const number = numbers.get(id);
+    return number
+      ? <a key={index} href={"#evidence-" + id} title={id} aria-label={"定位证据 " + number}>证据 {number}</a>
+      : <span key={index}>{id}</span>;
   }
+  const summary = result.summary ? <p className="research-summary">{result.summary}</p> : null;
 
   return (
     <section className="evidence-panel" aria-labelledby="evidence-title">
@@ -78,7 +80,10 @@ export function EvidencePanel({ result }: EvidencePanelProps) {
       {hasAnswer ? (
         <article className="answer-card">
           <div className="answer-badge">{result.answerer || "AI"}</div>
-          <p className="answer-text">{result.answer?.text}</p>
+          <p className="answer-text">{result.answer?.text.split(/(\[ev_[\w-]+\])/g).map((part, index) => {
+            const id = part.slice(1, -1);
+            return part.startsWith("[") && numbers.has(id) ? evidenceRef(id, index) : part;
+          })}</p>
           {result.answer?.partial ? <p className="partial-note">回答标记为部分结果，请结合引用复核。</p> : null}
           {result.answer?.claims?.length ? (
             <div className="claim-list">
@@ -111,25 +116,35 @@ export function EvidencePanel({ result }: EvidencePanelProps) {
             </div>
           ) : null}
         </article>
-      ) : result.summary ? <p className="research-summary">{result.summary}</p> : null}
+      ) : result.evidence.length <= 1 ? summary : null}
 
       {result.evidence.length > 0 ? (
         <div className="evidence-grid">
-          {result.evidence.map((evidence) => (
-            <article className="evidence-card" id={`evidence-${evidence.id}`} key={evidence.id} tabIndex={-1}>
+          {result.evidence.map((evidence, index) => (
+            <article className="evidence-card" id={`evidence-${evidence.id}`} key={evidence.id} tabIndex={-1} aria-label={"证据 " + (index + 1)}>
               <div className="evidence-meta">
-                <span className="evidence-id">{evidence.id}</span>
-                <span>{claimLabels[evidence.claim_type] || evidence.claim_type || evidence.kind}</span>
-                <span title="按证据类型设定的置信度">{Math.round(evidence.confidence * 100)}%</span>
-              </div>
-              <blockquote>{evidence.quote || evidence.text}</blockquote>
-              <footer>
+                <strong>证据 {index + 1}</strong>
+                <span title={`按证据类型设定的参考值：${Math.round(evidence.confidence * 100)}%`}>
+                  {claimLabels[evidence.claim_type] || evidence.claim_type || evidence.kind}
+                </span>
                 <EvidenceLink evidence={evidence} />
+              </div>
+              {evidence.kind === "todo" && evidence.text !== evidence.quote
+                ? <p className="evidence-todo">{evidence.text}</p>
+                : <blockquote>{evidence.quote || evidence.text}</blockquote>}
+              <footer>
+                <code className="evidence-id">{evidence.id}</code>
                 <span>{evidence.source_span?.chunk_id || evidence.projection?.join(", ")}</span>
               </footer>
             </article>
           ))}
         </div>
+      ) : null}
+      {!hasAnswer && summary && result.evidence.length > 1 ? (
+        <details className="summary-details" key={result.sessionID}>
+          <summary>查看文本摘要</summary>
+          {summary}
+        </details>
       ) : null}
     </section>
   );

@@ -56,6 +56,7 @@ export default function App() {
   const [pendingPreviewID, setPendingPreviewID] = useState<string>();
   const [preview, setPreview] = useState<{ candidate: Candidate; artifact?: Artifact; error?: string }>();
   const requestController = useRef<AbortController | undefined>(undefined);
+  const previewController = useRef<AbortController | undefined>(undefined);
   const previewRef = useRef<HTMLDivElement>(null);
   const canReadMinutes = selectedSources.has("meetings") && selectedSources.has("minutes");
   const canReadDocs = selectedSources.has("messages") && selectedSources.has("docs");
@@ -104,7 +105,11 @@ export default function App() {
       })
       .finally(() => setRuntimeLoading(false));
     void refreshSessions();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      requestController.current?.abort();
+      previewController.current?.abort();
+    };
   }, [refreshSessions]);
 
   useEffect(() => {
@@ -128,6 +133,32 @@ export default function App() {
     });
   }
 
+  function closePreview() {
+    previewController.current?.abort();
+    previewController.current = undefined;
+    setPendingPreviewID(undefined);
+    setPreview(undefined);
+  }
+
+  // 新检索、翻页和恢复历史共用结果区。只有最近一次请求可以更新结果和加载状态。
+  function beginRequest() {
+    requestController.current?.abort();
+    const controller = new AbortController();
+    requestController.current = controller;
+    setLoading(true);
+    setRequestError(undefined);
+    setProgress(undefined);
+    closePreview();
+    return controller;
+  }
+
+  function finishRequest(controller: AbortController) {
+    if (requestController.current !== controller) return;
+    requestController.current = undefined;
+    setLoading(false);
+    if (controller.signal.aborted) setStatusMessage("请求已取消");
+  }
+
   async function run(event?: FormEvent) {
     event?.preventDefault();
     const trimmed = query.trim();
@@ -144,20 +175,15 @@ export default function App() {
       return;
     }
 
-    requestController.current?.abort();
-    const controller = new AbortController();
-    requestController.current = controller;
-    setLoading(true);
-    setRequestError(undefined);
+    const controller = beginRequest();
     setStatusMessage(`${MODE_LABELS[mode]}请求已发送`);
-    setProgress(undefined);
-    setPreview(undefined);
     const sources = SOURCE_ORDER.filter((source) => selectedSources.has(source));
     const workflowOptions = {
       signal: controller.signal,
       fetchTopK,
       fetchRelated: canReadRelated ? fetchRelated : 0,
       onEvent: (event: WorkflowProgressEvent) => {
+        if (controller.signal.aborted) return;
         setProgress(event);
         if (event.message) setStatusMessage(event.message);
       },
@@ -166,6 +192,7 @@ export default function App() {
       if (mode === "search") {
         const demo = health?.backend === "mock";
         const response = await api.search(trimmed, sources, controller.signal, demo ? 1 : 8, demo ? "none" : "adaptive");
+        controller.signal.throwIfAborted();
         setResult({
           mode,
           query: response.query,
@@ -181,6 +208,7 @@ export default function App() {
         setStatusMessage(`搜索完成：${response.candidates?.length || 0} 个候选`);
       } else if (mode === "research") {
         const response = await api.research(trimmed, sources, workflowOptions);
+        controller.signal.throwIfAborted();
         setResult({
           mode,
           query: response.candidate_pack.query,
@@ -197,6 +225,7 @@ export default function App() {
         setStatusMessage(`深度检索完成：${response.evidence_pack.evidence?.length || 0} 条证据`);
       } else {
         const response = await api.ask(trimmed, sources, workflowOptions);
+        controller.signal.throwIfAborted();
         const research = response.research;
         setResult({
           mode,
@@ -224,10 +253,7 @@ export default function App() {
         setStatusMessage("请求失败");
       }
     } finally {
-      if (requestController.current === controller) {
-        requestController.current = undefined;
-        setLoading(false);
-      }
+      finishRequest(controller);
     }
   }
 
@@ -248,10 +274,10 @@ export default function App() {
     if (!result?.sessionID) return;
     const sources = result.continuations.filter((item) => item.has_more).map((item) => item.source);
     if (sources.length === 0) return;
-    setLoading(true);
-    setRequestError(undefined);
+    const controller = beginRequest();
     try {
-      const response = await api.continueSearch(result.sessionID, sources);
+      const response = await api.continueSearch(result.sessionID, sources, controller.signal);
+      controller.signal.throwIfAborted();
       setResult({
         ...result,
         candidates: response.candidates || [],
@@ -263,9 +289,9 @@ export default function App() {
       setStatusMessage(`已继续加载：共 ${response.candidates?.length || 0} 个候选`);
       await refreshSessions(true);
     } catch (error) {
-      setRequestError(errorMessage(error));
+      if (!controller.signal.aborted) setRequestError(errorMessage(error));
     } finally {
-      setLoading(false);
+      finishRequest(controller);
     }
   }
 
@@ -275,33 +301,46 @@ export default function App() {
       return;
     }
     const identity = candidate.ref.canonical_id || candidate.ref.native_id;
+    previewController.current?.abort();
+    const controller = new AbortController();
+    previewController.current = controller;
     setPendingPreviewID(identity);
     setPreview({ candidate });
-    window.setTimeout(() => previewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
+    window.setTimeout(() => {
+      if (!controller.signal.aborted) previewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 0);
     try {
-      const response = await api.fetchCandidate(result.sessionID, candidate);
+      const response = await api.fetchCandidate(result.sessionID, candidate, controller.signal);
+      if (controller.signal.aborted) return;
       const item = response.items?.[0];
       setPreview({ candidate, artifact: item?.artifact, error: item?.error?.message || (!item?.artifact ? "上游没有返回可预览内容。" : undefined) });
       await refreshSessions(true);
     } catch (error) {
-      setPreview({ candidate, error: errorMessage(error) });
+      if (!controller.signal.aborted) setPreview({ candidate, error: errorMessage(error) });
     } finally {
-      setPendingPreviewID(undefined);
+      if (previewController.current === controller) {
+        previewController.current = undefined;
+        setPendingPreviewID(undefined);
+      }
     }
   }
 
   async function openSession(id: string) {
+    const controller = beginRequest();
     setSessionsError(undefined);
     try {
-      const session = await api.session(id);
+      const session = await api.session(id, controller.signal);
+      controller.signal.throwIfAborted();
       const partial = (session.source_runs || []).some((run) => sourceFailed(run.status));
+      const latest = session.latest_search_candidate_ids;
+      const activeIDs = latest == null ? undefined : new Set(latest);
       setResult({
         mode: "search",
         query: session.request?.query || "历史 Session",
         sessionID: session.id,
-        candidates: session.candidates || [],
+        candidates: (session.candidates || []).filter((item) => !activeIDs || activeIDs.has(item.ref.canonical_id)),
         sourceRuns: session.source_runs || [],
-        continuations: [],
+        continuations: Object.values(session.frontiers || {}),
         partial,
         summary: session.artifacts?.length ? `该 Session 已读取 ${session.artifacts.length} 个对象。` : undefined,
         evidence: [],
@@ -309,10 +348,11 @@ export default function App() {
       });
       setQuery(session.request?.query || "");
       setStatusMessage("已恢复本地 Session");
-      setPreview(undefined);
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (error) {
-      setSessionsError(errorMessage(error));
+      if (!controller.signal.aborted) setSessionsError(errorMessage(error));
+    } finally {
+      finishRequest(controller);
     }
   }
 
@@ -323,7 +363,7 @@ export default function App() {
       await api.deleteSession(id);
       if (result?.sessionID === id) {
         setResult(undefined);
-        setPreview(undefined);
+        closePreview();
       }
       await refreshSessions(true);
     } catch (error) {
@@ -490,7 +530,7 @@ export default function App() {
                 {result ? <><strong>{result.candidates.length}</strong><span> 个候选{result.elapsedMS ? ` · ${result.elapsedMS} ms` : ""}</span></> : <span>{statusMessage}</span>}
               </div>
             </div>
-            <ResultList candidates={result?.candidates || []} pendingPreviewID={pendingPreviewID} onPreview={openPreview} />
+            <ResultList candidates={result?.candidates || []} pendingPreviewID={pendingPreviewID} loading={loading} onPreview={openPreview} />
             {continuationCount > 0 ? (
               <button className="secondary-button load-more" type="button" onClick={continueSearch} disabled={loading}>
                 继续加载 {continuationCount} 个来源的下一页
@@ -498,7 +538,7 @@ export default function App() {
             ) : null}
           </section>
 
-          {preview ? <div ref={previewRef}><PreviewPanel {...preview} onClose={() => setPreview(undefined)} /></div> : null}
+          {preview ? <div ref={previewRef}><PreviewPanel {...preview} onClose={closePreview} /></div> : null}
         </div>
 
         <aside className="sidebar" aria-label="运行时与历史">

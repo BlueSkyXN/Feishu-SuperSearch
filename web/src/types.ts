@@ -284,6 +284,8 @@ export interface SessionSnapshot {
     sources?: SourceID[];
   };
   candidates: Candidate[];
+  latest_search_candidate_ids?: string[] | null;
+  frontiers?: Record<string, Continuation>;
   artifacts: Artifact[];
   source_runs: SourceRun[];
 }
