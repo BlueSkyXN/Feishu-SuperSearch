@@ -98,17 +98,53 @@ func TestResearchDepthAcrossClientAndServer(t *testing.T) {
 	}
 }
 
+func TestSessionViewsHonorServerIdentityAndExplicitScope(t *testing.T) {
+	cfg := appcore.DefaultConfig()
+	cfg.Backend, cfg.Storage.Type = "mock", "memory"
+	a, err := appcore.Build(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	a.DefaultIdentity = kernel.Identity{Profile: "profile with spaces", Mode: kernel.IdentityUser}
+	a.PinProfile, a.PinMode = true, true
+	srv := httptest.NewServer(httpapi.New(a).Handler())
+	defer srv.Close()
+	c := New(srv.URL)
+	got, err := c.Search(t.Context(), kernel.SearchRequest{Query: "A 项目", Sources: []kernel.SourceID{kernel.SourceDocs}})
+	if err != nil || len(got.Candidates) != 1 {
+		t.Fatalf("search=%v err=%v", got, err)
+	}
+	for _, id := range []kernel.Identity{{}, a.DefaultIdentity} {
+		list, err := c.SessionSummaries(t.Context(), id)
+		if err != nil || len(list) != 1 || list[0].ID != got.SessionID || list[0].Query != got.Query || list[0].CandidateCount != 1 {
+			t.Fatalf("summary=%+v err=%v", list, err)
+		}
+		overview, err := c.SessionOverview(t.Context(), got.SessionID, id)
+		if err != nil || len(overview.Candidates) != 1 || overview.ID != got.SessionID || overview.Query != got.Query || len(overview.SourceRuns) != 1 {
+			t.Fatalf("overview=%+v err=%v", overview, err)
+		}
+		full, err := c.SessionForIdentity(t.Context(), got.SessionID, id)
+		if err != nil || full.Request == nil || full.ID != got.SessionID {
+			t.Fatalf("full=%+v err=%v", full, err)
+		}
+	}
+	if _, err := c.SessionSummaries(t.Context(), kernel.Identity{Mode: kernel.IdentityAuto}); err == nil {
+		t.Fatal("explicit conflicting identity was ignored")
+	}
+}
+
 func TestTypedClientMethodsUseExpectedRoutes(t *testing.T) {
 	responses := map[string]string{
-		"POST /v1/search/continue":             `{"session_id":"continued"}`,
-		"POST /v1/query":                       `{"session_id":"query"}`,
-		"POST /v1/expand":                      `{"session_id":"expand"}`,
-		"POST /v1/resolve":                     `{"refs":[{"native_id":"person"}]}`,
-		"GET /v1/capabilities":                 `{"providers":[]}`,
-		"GET /v1/capabilities?probe=true":      `{"providers":[]}`,
-		"GET /v1/sessions/session-1?mode=auto": `{"id":"session-1"}`,
-		"POST /v1/research":                    `{"planner":"rules","summary":"summary"}`,
-		"POST /v1/plans:execute":               `{"result":{"session_id":"plan"},"events":[{"type":"session.completed"}]}`,
+		"POST /v1/search/continue":        `{"session_id":"continued"}`,
+		"POST /v1/query":                  `{"session_id":"query"}`,
+		"POST /v1/expand":                 `{"session_id":"expand"}`,
+		"POST /v1/resolve":                `{"refs":[{"native_id":"person"}]}`,
+		"GET /v1/capabilities":            `{"providers":[]}`,
+		"GET /v1/capabilities?probe=true": `{"providers":[]}`,
+		"GET /v1/sessions/session-1":      `{"id":"session-1"}`,
+		"POST /v1/research":               `{"planner":"rules","summary":"summary"}`,
+		"POST /v1/plans:execute":          `{"result":{"session_id":"plan"},"events":[{"type":"session.completed"}]}`,
 	}
 	seen := map[string]int{}
 	c := New("http://example.test///")

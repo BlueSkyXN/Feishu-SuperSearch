@@ -158,6 +158,7 @@ paths:
     get:
       operationId: listSessions
       parameters:
+        - $ref: '#/components/parameters/SessionView'
         - in: query
           name: profile
           schema: {type: string}
@@ -169,7 +170,19 @@ paths:
       responses:
         '200':
           description: Non-expired sessions
-          content: {application/json: {schema: {type: object}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      oneOf:
+                        - $ref: '#/components/schemas/SessionSnapshot'
+                        - $ref: '#/components/schemas/SessionSummary'
+        default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}:
     parameters:
       - in: path
@@ -186,10 +199,17 @@ paths:
         description: Identity mode used to derive the session scope
     get:
       operationId: getSession
+      parameters:
+        - $ref: '#/components/parameters/SessionView'
       responses:
         '200':
-          description: Full retrieval session
-          content: {application/json: {schema: {$ref: '#/components/schemas/SessionSnapshot'}}}
+          description: Full retrieval session or latest search without downloaded bodies
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SessionSnapshot'
+                  - $ref: '#/components/schemas/SessionOverview'
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: deleteSession
@@ -197,6 +217,12 @@ paths:
         '204': {description: Deleted}
         default: {$ref: '#/components/responses/Error'}
 components:
+  parameters:
+    SessionView:
+      in: query
+      name: view
+      description: Compact lists contain only query and counts with session ID and timestamps. A compact detail also includes the latest candidates, cursors and source status.
+      schema: {type: string, enum: [full, compact], default: full}
   responses:
     Error:
       description: Structured error
@@ -758,8 +784,28 @@ components:
         nodes: {type: array, minItems: 1, maxItems: 200, items: {$ref: '#/components/schemas/PlanNode'}}
         output: {type: array, items: {type: string}}
         metadata: {type: object, additionalProperties: true}
+    SessionSummary:
+      type: object
+      required: [id, created_at, expires_at, query, candidate_count, artifact_count]
+      properties:
+        id: {type: string}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        query: {type: string}
+        candidate_count: {type: integer, minimum: 0, description: Candidates from the latest search}
+        artifact_count: {type: integer, minimum: 0, description: All materialized objects in the session}
+    SessionOverview:
+      allOf:
+        - $ref: '#/components/schemas/SessionSummary'
+        - type: object
+          required: [candidates, frontiers, source_runs]
+          properties:
+            candidates: {type: array, items: {$ref: '#/components/schemas/Candidate'}}
+            frontiers: {type: object, additionalProperties: {$ref: '#/components/schemas/Continuation'}}
+            source_runs: {type: [array, 'null'], items: {$ref: '#/components/schemas/SourceRun'}}
     SessionSnapshot:
       type: object
+      required: [id, scope_key]
       properties:
         id: {type: string}
         scope_key: {type: string}
@@ -767,9 +813,10 @@ components:
         expires_at: {type: string, format: date-time}
         request: {$ref: '#/components/schemas/SearchRequest'}
         candidates: {type: array, items: {$ref: '#/components/schemas/Candidate'}}
+        latest_search_candidate_ids: {type: [array, 'null'], items: {type: string}}
         artifacts: {type: array, items: {$ref: '#/components/schemas/Artifact'}}
-        relations: {type: array, items: {$ref: '#/components/schemas/Relation'}}
+        relations: {type: [array, 'null'], items: {$ref: '#/components/schemas/Relation'}}
         frontiers: {type: object, additionalProperties: {$ref: '#/components/schemas/Continuation'}}
-        source_runs: {type: array, items: {$ref: '#/components/schemas/SourceRun'}}
+        source_runs: {type: [array, 'null'], items: {$ref: '#/components/schemas/SourceRun'}}
         budget: {type: object}
         events: {type: array, items: {type: object}}

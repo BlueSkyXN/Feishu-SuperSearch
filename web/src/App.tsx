@@ -13,7 +13,7 @@ import type {
   CapabilitySnapshot,
   HealthSnapshot,
   RunMode,
-  SessionSnapshot,
+  SessionSummary,
   SourceID,
   WorkflowProgressEvent,
   WorkspaceResult,
@@ -44,7 +44,7 @@ export default function App() {
   const [runtimeLoading, setRuntimeLoading] = useState(true);
   const [runtimeError, setRuntimeError] = useState<string>();
   const [probing, setProbing] = useState(false);
-  const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsError, setSessionsError] = useState<string>();
   const [result, setResult] = useState<WorkspaceResult>();
@@ -334,19 +334,21 @@ export default function App() {
       const partial = (session.source_runs || []).some((run) => sourceFailed(run.status));
       const latest = session.latest_search_candidate_ids;
       const activeIDs = latest == null ? undefined : new Set(latest);
+      const query = session.query ?? session.request?.query ?? "";
+      const read = session.artifact_count ?? session.artifacts?.length;
       setResult({
         mode: "search",
-        query: session.request?.query || "历史 Session",
+        query: query || "历史 Session",
         sessionID: session.id,
         candidates: (session.candidates || []).filter((item) => !activeIDs || activeIDs.has(item.ref.canonical_id)),
         sourceRuns: session.source_runs || [],
         continuations: Object.values(session.frontiers || {}),
         partial,
-        summary: session.artifacts?.length ? `该 Session 已读取 ${session.artifacts.length} 个对象。` : undefined,
+        summary: read ? `该会话已读取 ${read} 个对象。` : undefined,
         evidence: [],
         warnings: [],
       });
-      setQuery(session.request?.query || "");
+      setQuery(query);
       setStatusMessage("已恢复本地 Session");
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (error) {
@@ -358,7 +360,7 @@ export default function App() {
 
   async function deleteSession(id: string) {
     const target = sessions.find((session) => session.id === id);
-    if (!window.confirm(`删除本地 Session“${target?.request?.query || id}”？该操作不会删除飞书内容。`)) return;
+    if (!window.confirm(`删除本地 Session“${target?.query || target?.request?.query || id}”？该操作不会删除飞书内容。`)) return;
     try {
       await api.deleteSession(id);
       if (result?.sessionID === id) {

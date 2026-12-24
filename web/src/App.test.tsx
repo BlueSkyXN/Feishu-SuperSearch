@@ -17,7 +17,7 @@ function installFetchRouter(overrides: Record<string, unknown> = {}) {
   const routes: Record<string, unknown> = {
     "GET /v1/health": health,
     "GET /v1/capabilities": capabilities,
-    "GET /v1/sessions": { sessions: [] },
+    "GET /v1/sessions?view=compact": { sessions: [] },
     ...overrides,
   };
   const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -165,8 +165,8 @@ describe("SuperFeishuSearch web app", () => {
       frontiers: { docs: { source: "docs", cursor: "next", has_more: true } },
     };
     installFetchRouter({
-      "GET /v1/sessions": { sessions: [snapshot] },
-      "GET /v1/sessions/rs_saved": snapshot,
+      "GET /v1/sessions?view=compact": { sessions: [{ id: snapshot.id, created_at:snapshot.created_at, query:snapshot.request.query, candidate_count:1 }] },
+      "GET /v1/sessions/rs_saved?view=compact": snapshot,
       "POST /v1/search/continue": { ...searchResult, candidates: [{ ...candidate, title: "已恢复的下一页" }] },
     });
     const user = userEvent.setup();

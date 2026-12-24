@@ -274,19 +274,25 @@ export interface CapabilitySnapshot {
   providers: ProviderCapability[];
 }
 
-export interface SessionSnapshot {
+export interface SessionSummary {
   id: string;
-  scope_key: string;
   created_at: string;
   expires_at: string;
+  query?: string;
+  candidate_count?: number;
+  artifact_count?: number;
+  // 旧服务端忽略 view，查询和计数从完整会话中读取。
   request?: {
     query?: string;
     sources?: SourceID[];
   };
-  candidates: Candidate[];
+  candidates?: Candidate[];
   latest_search_candidate_ids?: string[] | null;
+}
+
+export interface SessionSnapshot extends SessionSummary {
   frontiers?: Record<string, Continuation>;
-  artifacts: Artifact[];
+  artifacts?: Artifact[];
   source_runs: SourceRun[];
 }
 

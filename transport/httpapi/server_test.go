@@ -122,6 +122,62 @@ func TestSessionEndpointsEnforceIdentityScope(t *testing.T) {
 		t.Fatalf("owner get=%d %s", getOwner.Code, getOwner.Body.String())
 	}
 }
+func TestCompactSessionHistoryOmitsBodiesAndKeepsActiveSearch(t *testing.T) {
+	a := testApp(t)
+	h := New(a).Handler()
+	id := kernel.Identity{Profile: "history", Mode: kernel.IdentityUser}
+	first, err := a.Engine.Search(t.Context(), kernel.SearchRequest{Query: "A 项目", Sources: []kernel.SourceID{kernel.SourceDocs}, Identity: id})
+	if err != nil || len(first.Candidates) == 0 {
+		t.Fatalf("search=%+v err=%v", first, err)
+	}
+	b, err := a.Engine.Fetch(t.Context(), kernel.FetchBatchRequest{SessionID: first.SessionID, Identity: id, Items: []kernel.FetchRequest{{Ref: first.Candidates[0].Ref, Projection: kernel.ProjectionContent}}})
+	if err != nil || b.Partial {
+		t.Fatalf("fetch=%+v err=%v", b, err)
+	}
+	last, err := a.Engine.Search(t.Context(), kernel.SearchRequest{Query: "项目", Sources: []kernel.SourceID{kernel.SourceTasks}, SessionID: first.SessionID, Identity: id, LimitPerSource: 1, Budget: kernel.SearchBudget{MaxPagesPerSource: 1}})
+	if err != nil || len(last.Candidates) != 1 || len(last.Continuations) != 1 {
+		t.Fatalf("last search=%+v err=%v", last, err)
+	}
+	get := func(path string, code int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, loopbackRequest(http.MethodGet, "/v1/sessions"+path, nil))
+		if w.Code != code {
+			t.Fatalf("GET %s status=%d expected=%d", path, w.Code, code)
+		}
+		return w.Body.String()
+	}
+	path := "/" + first.SessionID
+	owner := "?profile=history&mode=user"
+	list := get(owner+"&view=compact", 200)
+	detail := get(path+owner+"&view=compact", 200)
+	for _, body := range []string{list, detail} {
+		for _, key := range []string{`"artifacts":`, `"events":`, `"chunks":`, `"relations":`, `"identity":`, "实际周四完成", "dox_demo_plan"} {
+			if strings.Contains(body, key) {
+				t.Fatalf("compact history contained %q", key)
+			}
+		}
+		for _, want := range []string{first.SessionID, `"query":"项目"`, `"candidate_count":1`, `"artifact_count":1`} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("compact history missing %s", want)
+			}
+		}
+	}
+	if strings.Contains(list, `"candidates":`) || !strings.Contains(detail, last.Candidates[0].Ref.CanonicalID) || !strings.Contains(detail, last.Continuations[0].Cursor) {
+		t.Fatal("list should omit all candidates and detail should restore the active search with its cursor")
+	}
+	full := get(path+owner, 200)
+	if !strings.Contains(full, "实际周四完成") || !strings.Contains(get(owner+"&view=full", 200), "实际周四完成") || len(list)*4 >= len(full) {
+		t.Fatal("missing full response or unexpectedly large session summary")
+	}
+	if !strings.Contains(get("?profile=other&mode=user&view=compact", 200), `"sessions":[]`) {
+		t.Fatal("another identity saw the session")
+	}
+	get(path+"?profile=other&mode=user&view=compact", http.StatusForbidden)
+	get(owner+"&view=unknown", http.StatusBadRequest)
+	get(path+owner+"&view=unknown", http.StatusBadRequest)
+}
+
 func TestStaticUI(t *testing.T) {
 	a := testApp(t)
 	w := httptest.NewRecorder()

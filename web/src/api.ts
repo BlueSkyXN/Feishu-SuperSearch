@@ -7,6 +7,7 @@ import type {
   ResearchResult,
   SearchSnapshot,
   SessionSnapshot,
+  SessionSummary,
   SourceID,
   WorkflowProgressEvent,
 } from "./types";
@@ -220,10 +221,10 @@ export const api = {
     });
   },
   sessions(signal?: AbortSignal) {
-    return request<{ sessions: SessionSnapshot[] }>("/v1/sessions", { signal });
+    return request<{ sessions: SessionSummary[] }>("/v1/sessions?view=compact", { signal });
   },
   session(id: string, signal?: AbortSignal) {
-    return request<SessionSnapshot>(`/v1/sessions/${encodeURIComponent(id)}`, { signal });
+    return request<SessionSnapshot>(`/v1/sessions/${encodeURIComponent(id)}?view=compact`, { signal });
   },
   deleteSession(id: string, signal?: AbortSignal) {
     return request<void>(`/v1/sessions/${encodeURIComponent(id)}`, { method: "DELETE", signal });

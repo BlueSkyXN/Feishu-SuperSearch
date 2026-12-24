@@ -543,6 +543,54 @@ func (s *SQLiteStore) List(ctx context.Context) ([]kernel.SessionSnapshot, error
 	return out, nil
 }
 
+// ListSummaries 先按身份筛选，再逐行解码列表字段。空结构体切片只计数，不保留正文。
+func (s *SQLiteStore) ListSummaries(ctx context.Context, scope string) ([]kernel.SessionSummary, error) {
+	if _, err := s.CleanupExpired(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, created_at, expires_at, snapshot_json
+		FROM sessions WHERE scope = ?
+		ORDER BY created_at DESC, id ASC`, scope)
+	if err != nil {
+		return nil, wrapSQLiteError(SQLiteErrorRead, "list_summaries", s.path, err)
+	}
+	defer rows.Close()
+	out := make([]kernel.SessionSummary, 0)
+	for rows.Next() {
+		var id string
+		var created, expires int64
+		var raw sql.RawBytes
+		if err := rows.Scan(&id, &created, &expires, &raw); err != nil {
+			return nil, wrapSQLiteError(SQLiteErrorRead, "scan_summary", s.path, err)
+		}
+		var snapshot struct {
+			snapshotIndex
+			Request struct {
+				Query string `json:"query"`
+			} `json:"request"`
+			Candidates []struct{} `json:"candidates"`
+			LatestIDs  []string   `json:"latest_search_candidate_ids"`
+			Artifacts  []struct{} `json:"artifacts"`
+		}
+		if err := json.Unmarshal(raw, &snapshot); err != nil {
+			return nil, wrapSQLiteError(SQLiteErrorCorrupt, "decode_summary", s.path, err)
+		}
+		if err := snapshot.validate(id, scope, created, expires); err != nil {
+			return nil, wrapSQLiteError(SQLiteErrorCorrupt, "validate_summary", s.path, err)
+		}
+		count := len(snapshot.Candidates)
+		if snapshot.LatestIDs != nil {
+			count = len(snapshot.LatestIDs)
+		}
+		out = append(out, kernel.SessionSummary{ID: id, CreatedAt: snapshot.CreatedAt, ExpiresAt: snapshot.ExpiresAt, Query: snapshot.Request.Query, CandidateCount: count, ArtifactCount: len(snapshot.Artifacts)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, wrapSQLiteError(SQLiteErrorRead, "iterate_summaries", s.path, err)
+	}
+	return out, nil
+}
+
 // CleanupExpired deletes all sessions whose expiry is at or before the current
 // UTC time and returns the number of removed rows.
 func (s *SQLiteStore) CleanupExpired(ctx context.Context) (int64, error) {
@@ -720,10 +768,22 @@ func decodeStoredSnapshot(id, scope string, createdAt, expiresAt int64, raw []by
 	if err := json.Unmarshal(raw, &snapshot); err != nil {
 		return snapshot, fmt.Errorf("decode session %q JSON: %w", id, err)
 	}
-	if snapshot.ID != id || snapshot.ScopeKey != scope || snapshot.CreatedAt.UTC().UnixNano() != createdAt || snapshot.ExpiresAt.UTC().UnixNano() != expiresAt {
-		return snapshot, fmt.Errorf("session %q indexed columns do not match snapshot JSON", id)
+	index := snapshotIndex{ID: snapshot.ID, ScopeKey: snapshot.ScopeKey, CreatedAt: snapshot.CreatedAt, ExpiresAt: snapshot.ExpiresAt}
+	return snapshot, index.validate(id, scope, createdAt, expiresAt)
+}
+
+type snapshotIndex struct {
+	ID        string    `json:"id"`
+	ScopeKey  string    `json:"scope_key"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (s snapshotIndex) validate(id, scope string, createdAt, expiresAt int64) error {
+	if s.ID != id || s.ScopeKey != scope || s.CreatedAt.UnixNano() != createdAt || s.ExpiresAt.UnixNano() != expiresAt {
+		return fmt.Errorf("session %q indexed columns do not match snapshot JSON", id)
 	}
-	return snapshot, nil
+	return nil
 }
 
 func sessionNotFound(message string) *kernel.ErrorDetail {

@@ -494,7 +494,15 @@ func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	sessions, err := s.App.Engine.Sessions(r.Context(), identity)
+	var sessions any
+	switch r.URL.Query().Get("view") {
+	case "compact":
+		sessions, err = s.App.Engine.SessionSummaries(r.Context(), identity)
+	case "", "full":
+		sessions, err = s.App.Engine.Sessions(r.Context(), identity)
+	default:
+		err = kernel.NewError(kernel.ErrInvalidRequest, "会话 view 请选择 compact 或 full")
+	}
 	if err != nil {
 		writeError(w, err)
 		return
@@ -508,7 +516,15 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	snap, err := s.App.Engine.Session(r.Context(), id, identity)
+	var snap any
+	switch r.URL.Query().Get("view") {
+	case "compact":
+		snap, err = s.App.Engine.SessionOverview(r.Context(), id, identity)
+	case "", "full":
+		snap, err = s.App.Engine.Session(r.Context(), id, identity)
+	default:
+		err = kernel.NewError(kernel.ErrInvalidRequest, "会话 view 请选择 compact 或 full")
+	}
 	if err != nil {
 		writeError(w, err)
 		return

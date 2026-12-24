@@ -503,6 +503,33 @@ func TestFetchRejectsUnsupportedOrIncompleteProjection(t *testing.T) {
 	}
 }
 
+type failingHistoryStore struct{ *session.MemoryStore }
+
+func (s *failingHistoryStore) ListSummaries(context.Context, string) ([]kernel.SessionSummary, error) {
+	return nil, &session.SQLiteStoreError{Kind: session.SQLiteErrorCorrupt, Path: "private-history.db", Err: errors.New("untrusted row")}
+}
+func (s *failingHistoryStore) List(context.Context) ([]kernel.SessionSnapshot, error) {
+	return nil, errors.New("private-history.db")
+}
+func (s *failingHistoryStore) Get(context.Context, string) (*session.Record, error) {
+	return nil, errors.New("private-history.db")
+}
+func TestSessionHistoryHidesStoreDetails(t *testing.T) {
+	e := engine.New(nil, &failingHistoryStore{session.NewMemoryStore(time.Hour)}, engine.Config{})
+	defer e.Close()
+	_, listErr := e.Sessions(t.Context(), kernel.Identity{})
+	_, summaryErr := e.SessionSummaries(t.Context(), kernel.Identity{})
+	_, overviewErr := e.SessionOverview(t.Context(), "rs_test", kernel.Identity{})
+	for _, err := range []error{listErr, summaryErr, overviewErr} {
+		if err == nil || kernel.DetailFromError(err).Type != kernel.ErrInternal || strings.Contains(err.Error(), "private-history.db") {
+			t.Fatalf("incorrect error or raw storage detail: %v", err)
+		}
+	}
+	if kernel.DetailFromError(summaryErr).Subtype != "sqlite_corrupt" {
+		t.Fatal("lost sqlite error classification")
+	}
+}
+
 type failingSaveStore struct {
 	*session.MemoryStore
 }

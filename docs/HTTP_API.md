@@ -337,6 +337,15 @@ curl -X DELETE 'http://127.0.0.1:3765/v1/sessions/rs_xxx?profile=work&mode=user'
 
 `mode` 只能是 `auto`、`user` 或 `bot`；省略的参数同样取启动时的 `--profile`、`--as`。列表只返回当前 scope 的 Session；读取、删除或 Continue 其他 scope 的 Session 会失败。
 
+两个 GET 接口都可传 `view=compact`，适合加载历史列表和恢复搜索。省略或传 `view=full` 仍返回原来的会话快照。
+
+| 请求 | 精简视图返回 |
+|---|---|
+| `GET /v1/sessions?view=compact` | `sessions[]` 中每项有 `id`、创建和过期时间、`query`、最近搜索的候选数 `candidate_count`、整个会话的已读对象数 `artifact_count` |
+| `GET /v1/sessions/{id}?view=compact` | 在上述字段之外返回最近一次搜索的 `candidates`、`source_runs` 和 `frontiers`，可用 `/v1/search/continue` 继续翻页 |
+
+两种精简视图都省略正文、已读对象列表、关系和执行事件。旧快照如果没有记录最近搜索的候选范围，恢复时沿用全部候选；有记录且最近一次搜索没有命中时，候选列表为空。Go 客户端可用 `SessionSummaries(ctx, identity)` 和 `SessionOverview(ctx, id, identity)`。传入空身份会继承服务端默认值。
+
 ## 14. 错误与 HTTP 状态
 
 错误 Envelope：

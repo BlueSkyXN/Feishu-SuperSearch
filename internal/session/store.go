@@ -169,6 +169,11 @@ type Store interface {
 	Close() error
 }
 
+// SummaryStore 可选提供按身份读取的轻量历史列表，无需还原所有缓存正文。
+type SummaryStore interface {
+	ListSummaries(context.Context, string) ([]kernel.SessionSummary, error)
+}
+
 type CapabilityStore interface {
 	SaveCapabilities(context.Context, kernel.CapabilitySnapshot) error
 	LoadCapabilities(context.Context) (kernel.CapabilitySnapshot, error)
