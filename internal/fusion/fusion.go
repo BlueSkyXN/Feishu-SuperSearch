@@ -295,7 +295,7 @@ func Fuse(query string, all []kernel.Candidate, limit int, cfg Config, scope str
 		limit = len(items)
 	}
 	if !cfg.UseQuota {
-		return append([]kernel.Candidate(nil), items[:limit]...), len(merged)
+		return append([]kernel.Candidate{}, items[:limit]...), len(merged)
 	}
 	selected := make([]kernel.Candidate, 0, limit)
 	counts := map[kernel.SourceID]int{}

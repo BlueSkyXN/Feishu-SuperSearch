@@ -60,6 +60,7 @@ func (e *Engine) Query(ctx context.Context, req kernel.QueryRequest) (kernel.Que
 		run.Error = kernel.DetailFromError(err)
 	} else if len(page.Candidates) == 0 {
 		run.Status = kernel.StatusEmpty
+		page.Candidates = []kernel.Candidate{}
 	} else {
 		run.Status = kernel.StatusOK
 	}

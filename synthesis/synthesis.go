@@ -79,7 +79,7 @@ func Artifacts(sessionID string, batch kernel.ArtifactBatch, relations []kernel.
 	return out
 }
 func ExtractEvidence(query string, pack ArtifactPack) EvidencePack {
-	out := EvidencePack{Query: query, SessionID: pack.SessionID}
+	out := EvidencePack{Query: query, SessionID: pack.SessionID, Evidence: []Evidence{}}
 	seen := map[string]bool{}
 	appendEvidence := func(e Evidence) {
 		e.Text = strings.TrimSpace(e.Text)
