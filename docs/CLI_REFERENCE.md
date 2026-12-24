@@ -289,6 +289,7 @@ sfs research QUERY [参数]
 |---|---:|---|
 | `--sources LIST` | Planner 决定 | 限定来源 |
 | `--fetch-top N` | 8 | Fetch 前 N 个候选 |
+| `--fetch-related N` | 0 | 深读后再补读最多 1–5 个关联妙记摘要或文档正文，只追一跳 |
 | `--deep=false` | 深读 | 仅适用于 `research`，输出候选并跳过补读。`ask` 始终深读 |
 | `--limit N` | 40 | Candidate 上限 |
 | `--deadline DURATION` | 15 秒 | 总时限 |
@@ -298,6 +299,14 @@ sfs research QUERY [参数]
 | `--planner-timeout DURATION` | 配置值 | Planner 时限 |
 
 `research` 和 `ask` 也接受 `search` 的时间、人员、群、文档范围和任务状态过滤条件，以及 `--max-calls`、`--pages`、`--max-fetches` 和 `--max-bytes`。例如 `--completed=false` 只在支持任务状态筛选的来源上生效，其他来源会报告未应用的条件。
+
+例如，会议标题命中了关键词，决议在对应妙记中：
+
+```bash
+sfs --backend mock research "评审会" --sources meetings,minutes --fetch-top 1 --fetch-related 1
+```
+
+同时选择会议和妙记，或同时选择消息和文档，才可补读对应的关联对象。指定过滤条件时只补读本轮候选中的目标。`--max-fetches` 会限制初次读取、重排和关联补读合计消耗的名额。`--deep=false` 与正数 `--fetch-related` 不能同时使用。
 
 ```bash
 sfs --backend mock research \

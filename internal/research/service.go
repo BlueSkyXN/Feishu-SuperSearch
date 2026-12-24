@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -48,6 +49,12 @@ func (s Service) RunWithObserver(ctx context.Context, req Request, observer Obse
 	if s.Kernel == nil {
 		return Result{}, fmt.Errorf("research kernel is nil")
 	}
+	if req.FetchRelated < 0 || req.FetchRelated > MaxRelatedReads {
+		return Result{}, kernel.NewError(kernel.ErrInvalidRequest, fmt.Sprintf("fetch_related 需要在 0 到 %d 之间", MaxRelatedReads))
+	}
+	if !req.Deep && req.FetchRelated > 0 {
+		return Result{}, kernel.NewError(kernel.ErrInvalidRequest, "关联补读需要深度检索，请移除 fetch_related 或启用 deep")
+	}
 	emit := func(event Event) {
 		if observer != nil {
 			observer(event)
@@ -58,6 +65,7 @@ func (s Service) RunWithObserver(ctx context.Context, req Request, observer Obse
 		p = rulesplanner.Planner{}
 	}
 	req.Identity = req.Identity.Normalized()
+	implicitFetchLimit := req.Budget.MaxFetches <= 0
 	req.Budget = researchBudget(req.UserRequest)
 	emit(progressEvent(PhaseCapabilities, "正在读取 Provider 能力"))
 	caps, err := s.Kernel.Capabilities(ctx, kernel.CapabilityRequest{Identity: req.Identity})
@@ -150,31 +158,28 @@ func (s Service) RunWithObserver(ctx context.Context, req Request, observer Obse
 			sourceRuns = snap.SourceRuns
 		}
 	}
-	for _, artifact := range artifacts {
-		key := artifact.Ref.CanonicalID
-		if key == "" {
-			key = artifact.Ref.NativeID
-		}
-		seenArtifacts[key] = true
-	}
-	if s.Reranker != nil && len(candidates) > 1 {
-		// Execute has completed, so its final ledger state can be continued
-		// by rerank hydration without allocating a fresh budget or deadline.
-		account := budgetctl.FromState(planResult.Budget)
-		rerankCtx := budgetctl.WithAccount(ctx, account)
+	// 重排和关联补读沿用同一份剩余预算与绝对截止时间。
+	rerank := s.Reranker != nil && len(candidates) > 1
+	postCtx := ctx
+	var account budgetctl.Account
+	if rerank || req.FetchRelated > 0 {
+		account = budgetctl.FromState(planResult.Budget)
+		postCtx = budgetctl.WithAccount(ctx, account)
 		if deadline := account.Deadline(); !deadline.IsZero() {
 			var cancel context.CancelFunc
-			rerankCtx, cancel = context.WithDeadline(rerankCtx, deadline)
+			postCtx, cancel = context.WithDeadline(postCtx, deadline)
 			defer cancel()
 		}
+	}
+	if rerank {
 		emit(progressEvent(PhaseReranking, "正在重排高价值候选"))
-		reranked, rerankErr := s.Reranker.Rerank(rerankCtx, req.Query, candidates)
+		reranked, rerankErr := s.Reranker.Rerank(postCtx, req.Query, candidates)
 		if rerankErr != nil {
 			warnings = append(warnings, "AI rerank 失败，保留确定性排序："+rerankErr.Error())
 		} else if len(reranked) == len(candidates) {
 			candidates = reranked
 			if req.Deep {
-				additional, fetchWarnings := s.fetchReranked(rerankCtx, req, planResult.SessionID, candidates, artifacts)
+				additional, fetchWarnings := s.fetchReranked(postCtx, req, planResult.SessionID, candidates, artifacts)
 				warnings = append(warnings, fetchWarnings...)
 				if len(fetchWarnings) > 0 {
 					planResult.Partial = true
@@ -194,6 +199,22 @@ func (s Service) RunWithObserver(ctx context.Context, req Request, observer Obse
 		} else {
 			warnings = append(warnings, "AI rerank 返回候选数量不一致，保留确定性排序")
 		}
+	}
+	ap := synthesis.ArtifactPack{SessionID: planResult.SessionID, Artifacts: artifacts, Relations: relations}
+	if req.FetchRelated > 0 && ap.SessionID != "" {
+		// 补读名额只在主计划和重排结束后可用。保留调用方或 Planner 显式收紧的上限。
+		state := account.Snapshot()
+		if implicitFetchLimit && state.MaxFetches == req.Budget.MaxFetches && state.MaxFetches <= math.MaxInt-req.FetchRelated {
+			state.MaxFetches += req.FetchRelated
+			account = budgetctl.FromState(state)
+			postCtx = budgetctl.WithAccount(postCtx, account)
+			req.Budget.MaxFetches = state.MaxFetches
+		}
+		notes, partial := s.fetchRelated(postCtx, req, candidates, &ap, emit)
+		warnings = append(warnings, notes...)
+		planResult.Partial = planResult.Partial || partial
+	}
+	if account != nil {
 		planResult.Budget = account.Snapshot()
 	}
 	cp := synthesis.CandidatePack{Query: req.Query, SessionID: planResult.SessionID, Candidates: candidates, Sources: sourceRuns}
@@ -202,7 +223,6 @@ func (s Service) RunWithObserver(ctx context.Context, req Request, observer Obse
 			warnings = append(warnings, fmt.Sprintf("%s 未应用以下过滤条件：%s", run.Source, strings.Join(run.Filters.Ignored, ", ")))
 		}
 	}
-	ap := synthesis.ArtifactPack{SessionID: planResult.SessionID, Artifacts: artifacts, Relations: relations}
 	emit(progressEvent(PhaseEvidence, "正在提取可追溯证据"))
 	ep := synthesis.ExtractEvidence(req.Query, ap)
 	plannerName := p.Name()

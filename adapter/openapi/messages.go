@@ -124,7 +124,7 @@ func (p *MessagesProvider) Fetch(ctx context.Context, requests []kernel.Provider
 			artifact.Projection |= kernel.ProjectionContext
 		}
 		if projection.Any(kernel.ProjectionRelations) {
-			for _, target := range messagectx.DocumentRefs(content, request.Ref.ScopeKey) {
+			for _, target := range messagectx.DocumentRefs(message, content, request.Ref.ScopeKey) {
 				artifact.Relations = append(artifact.Relations, kernel.Relation{From: request.Ref, Type: "message.links_to_document", To: target, Confidence: .95, Provenance: artifact.Provenance})
 			}
 			artifact.Projection |= kernel.ProjectionRelations

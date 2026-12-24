@@ -92,6 +92,10 @@ func TestResearchDepthAcrossClientAndServer(t *testing.T) {
 	if err != nil || len(shallow.CandidatePack.Candidates) == 0 || len(shallow.ArtifactPack.Artifacts) != 0 || len(shallow.EvidencePack.Evidence) != 0 || shallow.PlanResult.Budget.FetchesUsed != 0 || len(shallow.Plan.Nodes) != 1 {
 		t.Fatalf("shallow result: %+v err=%v", shallow, err)
 	}
+	linked, err := c.Research(t.Context(), planner.UserRequest{Query: "讨论群", Sources: []kernel.SourceID{kernel.SourceMessages, kernel.SourceDocs}, FetchTopK: 1, FetchRelated: 1})
+	if err != nil || len(linked.ArtifactPack.RelatedReads) != 1 || linked.ArtifactPack.RelatedReads[0].Relation != "message.links_to_document" || !strings.Contains(linked.Summary, "实际周四完成") {
+		t.Fatalf("linked research: %+v err=%v", linked.ArtifactPack.RelatedReads, err)
+	}
 }
 
 func TestTypedClientMethodsUseExpectedRoutes(t *testing.T) {

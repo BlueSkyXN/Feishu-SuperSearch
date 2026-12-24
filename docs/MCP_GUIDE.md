@@ -83,6 +83,14 @@ feishu_search
 
 ### 多跳对象
 
+已知需要核对会议决议或消息中的文档时，`feishu_research` 和 `feishu_ask` 可用 `fetch_related` 自动补读一跳。默认 0，开启时可选 1–5。只读本轮已选会议对应的妙记摘要、已选消息关联的文档正文。显式来源和总预算仍有效；有筛选条件时仅补读本轮候选中的目标。
+
+```json
+{"query":"评审会","sources":["meetings","minutes"],"fetch_top_k":1,"fetch_related":1,"view":"compact"}
+```
+
+精简视图在 Research 结果的 `related_reads` 中记录每次尝试，完整视图放在 `artifact_pack.related_reads`。用 `to_id` 匹配证据的 `source_ref.canonical_id`，用 `from_id` 找回起点。若有 `error`，引用已经成功读取的内容并说明缺口。需要自选关系、局部读取或进一步查证时，可以手动展开：
+
 ```text
 feishu_search / feishu_resolve
 → feishu_expand

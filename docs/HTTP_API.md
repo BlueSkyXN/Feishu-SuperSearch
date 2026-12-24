@@ -266,6 +266,16 @@ curl -sS http://127.0.0.1:3765/v1/research \
 
 `deep` 默认为 `true`。显式传 `false` 时只检索候选，不执行 `map_fetch`，也不从历史正文提取证据。JSON 与 SSE 遵循同一规则。Go 客户端用 `ResearchShallow` 显式请求浅检索，`Research` 的零值请求保留默认深读行为。`/v1/ask` 始终深读。
 
+`/v1/research` 和 `/v1/ask` 都接受 `fetch_related`，默认 0。深读时传 1–5，可沿本轮已经读取的会议或消息补读对应的妙记摘要或文档正文。只走一跳，不读取聊天历史。`sources` 必须允许目标来源；指定了过滤条件时，目标还须出现在本轮候选中。
+
+```json
+{"query":"评审会","sources":["meetings","minutes"],"fetch_top_k":1,"fetch_related":1}
+```
+
+每次尝试都记录在 `artifact_pack.related_reads`。`from_id` 和 `to_id` 是对象的 `canonical_id`，可以用 `to_id` 匹配 `evidence_pack.evidence[].source_ref.canonical_id`。缓存命中有 `cached=true`。权限、超时和预算不足等错误保留在对应的 `error` 中，同时返回 `partial` 和告警，已读证据仍可使用。Ask 的这些字段位于 `research` 下。SSE 有实际补读时会在 `evidence` 前发送 `related` 进度事件。
+
+`budget.max_fetches` 明确给出时是整个流程的上限。省略时，主计划和重排的读取数上限为 `fetch_top_k`，关联补读阶段再增加 `fetch_related` 个名额。所有阶段共用检索截止时间、调用数和字节预算。`plan_result.budget` 包括关联补读的实际消耗。
+
 Web 使用 POST `fetch` 和 `ReadableStream` 消费 SSE，不使用无法携带请求体的 `EventSource`：
 
 ```bash

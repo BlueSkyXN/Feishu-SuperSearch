@@ -16,6 +16,7 @@ import (
 	"github.com/BlueSkyXN/Feishu-SuperSearch/ai"
 	appcore "github.com/BlueSkyXN/Feishu-SuperSearch/internal/app"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/engine"
+	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/research"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/session"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/planner"
@@ -306,6 +307,83 @@ func TestResearchSSEHonorsExplicitShallowRetrieval(t *testing.T) {
 	if w.Code != http.StatusOK || strings.Count(stream, "event: result") != 1 || strings.Contains(stream, "map_fetch") ||
 		!strings.Contains(stream, `"fetches_used":0`) || !strings.Contains(stream, `"ignored":["person_ids"]`) || !strings.Contains(stream, "未应用以下过滤条件") {
 		t.Fatalf("unexpected shallow SSE response: %d %s", w.Code, stream)
+	}
+}
+
+func TestResearchRelatedReadPolicy(t *testing.T) {
+	h := New(testApp(t)).Handler()
+	for _, tc := range []struct {
+		name            string
+		options         map[string]any
+		status, fetches int
+		linked, partial bool
+	}{
+		{"default", nil, 200, 1, false, false},
+		{"one hop", map[string]any{"fetch_related": 1}, 200, 2, true, false},
+		{"excluded source", map[string]any{"fetch_related": 1, "sources": []string{"meetings"}}, 200, 1, false, false},
+		{"unmatched filter", map[string]any{"fetch_related": 1, "filters": map[string]any{"after": "2020-01-01T00:00:00Z"}}, 200, 1, false, false},
+		{"fetch budget", map[string]any{"fetch_related": 1, "budget": map[string]any{"max_fetches": 1}}, 200, 1, false, true},
+		{"call budget", map[string]any{"fetch_related": 1, "budget": map[string]any{"max_calls": 3}}, 200, 1, false, true},
+		{"shallow", map[string]any{"fetch_related": 1, "deep": false}, 400, 0, false, false},
+		{"negative", map[string]any{"fetch_related": -1}, 400, 0, false, false},
+		{"too many", map[string]any{"fetch_related": 6}, 400, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{"query": "评审会", "sources": []string{"meetings", "minutes"}, "fetch_top_k": 1}
+			for k, v := range tc.options {
+				args[k] = v
+			}
+			w := postJSON(t, h, "/v1/research", args)
+			if w.Code != tc.status {
+				t.Fatalf("status=%d body=%.220s", w.Code, w.Body.String())
+			}
+			if tc.status != 200 {
+				return
+			}
+			var r research.Result
+			if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil {
+				t.Fatal(err)
+			}
+			if r.PlanResult.Partial != tc.partial || r.PlanResult.Budget.FetchesUsed != tc.fetches || r.PlanResult.Budget.CallsUsed > r.PlanResult.Budget.MaxCalls || r.PlanResult.Budget.FetchesUsed > r.PlanResult.Budget.MaxFetches {
+				t.Fatalf("plan partial=%v budget=%+v", r.PlanResult.Partial, r.PlanResult.Budget)
+			}
+			var meeting, minute string
+			for _, ev := range r.EvidencePack.Evidence {
+				if ev.SourceRef.Kind == kernel.KindMeeting {
+					meeting = ev.SourceRef.CanonicalID
+				}
+				if ev.SourceRef.Kind == kernel.KindMinute && strings.Contains(ev.Quote, "最终决策由张三确认") {
+					minute = ev.SourceRef.CanonicalID
+				}
+			}
+			if meeting == "" || tc.linked != (minute != "") {
+				t.Fatalf("evidence=%+v", r.EvidencePack.Evidence)
+			}
+			reads := r.ArtifactPack.RelatedReads
+			if tc.linked && (len(reads) != 1 || reads[0].FromID != meeting || reads[0].ToID != minute || reads[0].Relation != "meeting.has_minute" || reads[0].Error != nil) {
+				t.Fatalf("link trace=%+v", reads)
+			}
+			if tc.partial && (len(reads) != 1 || reads[0].Error == nil || reads[0].Error.Type != kernel.ErrBudgetExhausted || len(r.Warnings) == 0) {
+				t.Fatalf("missing budget error: %+v %v", reads, r.Warnings)
+			}
+			if !tc.linked && !tc.partial && len(reads) > 0 {
+				t.Fatalf("unexpected reads: %+v", reads)
+			}
+		})
+	}
+}
+
+func TestResearchSSEEmitsRelatedReadBeforeEvidence(t *testing.T) {
+	a := testApp(t)
+	req := loopbackRequest(http.MethodPost, "/v1/research", strings.NewReader(`{"query":"讨论群","sources":["messages","docs"],"fetch_top_k":1,"fetch_related":1}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	w := httptest.NewRecorder()
+	New(a).Handler().ServeHTTP(w, req)
+	stream := w.Body.String()
+	related := strings.Index(stream, `"phase":"related"`)
+	if w.Code != 200 || related < 0 || related >= strings.Index(stream, `"phase":"evidence"`) || !strings.Contains(stream, "实际周四完成") || strings.Count(stream, "event: result") != 1 {
+		t.Fatalf("unexpected SSE: %.250s", stream)
 	}
 }
 

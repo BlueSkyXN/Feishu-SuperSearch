@@ -766,7 +766,7 @@ func (p *Provider) parseRelations(r kernel.ProviderExpandRequest, data any) []ke
 		msg := messageItem(m, r.Ref.NativeID)
 		chatID, _ := msg["chat_id"].(string)
 		tokens["chat_id"] = []string{chatID}
-		for _, to := range messagectx.DocumentRefs(extractContentText(msg), scope) {
+		for _, to := range messagectx.DocumentRefs(msg, extractContentText(msg), scope) {
 			seen["message.links_to_document|"+to.NativeID] = true
 			out = append(out, kernel.Relation{From: r.Ref, Type: "message.links_to_document", To: to, Confidence: .95, Provenance: provenance})
 		}

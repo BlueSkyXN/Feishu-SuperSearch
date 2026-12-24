@@ -19,9 +19,19 @@ type CandidatePack struct {
 }
 
 type ArtifactPack struct {
-	SessionID string            `json:"session_id"`
-	Artifacts []kernel.Artifact `json:"artifacts"`
-	Relations []kernel.Relation `json:"relations,omitempty"`
+	SessionID    string            `json:"session_id"`
+	Artifacts    []kernel.Artifact `json:"artifacts"`
+	Relations    []kernel.Relation `json:"relations,omitempty"`
+	RelatedReads []RelatedRead     `json:"related_reads,omitempty"`
+}
+
+// RelatedRead 记录实际尝试的关联补读，两个 ID 分别对应起点和目标的 canonical_id。
+type RelatedRead struct {
+	FromID   string              `json:"from_id"`
+	Relation string              `json:"relation"`
+	ToID     string              `json:"to_id"`
+	Cached   bool                `json:"cached,omitempty"`
+	Error    *kernel.ErrorDetail `json:"error,omitempty"`
 }
 
 type Evidence struct {

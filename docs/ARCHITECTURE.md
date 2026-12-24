@@ -273,7 +273,9 @@ Fetch/Expand/Session
 
 Synthesis 将候选和 Artifact 转成带稳定 ID 与 source span 的 Evidence Pack。正文 chunk 按空行与 Markdown 标题切成不超过 600 字的段落，每个 chunk 保留与查询词重合最多的 4 段，`quote` 是段落原文，`source_span` 是它在 chunk 中的字符偏移；正文证据合计不超过 512 KiB。原生摘要与待办各成一条证据。`research` 到此为止并产生确定性 digest。
 
-Research 的候选、Artifact、关系和证据取自本次计划输出及本次重排补读。复用 Session 后，零命中保持为空；本次明确选中的缓存 Artifact 可正常返回，浅检索不自动读取历史缓存正文。
+Research 的候选、Artifact、关系和证据取自本次计划输出、本次重排补读以及显式请求的关联补读。复用 Session 后，零命中保持为空；本次明确选中的缓存 Artifact 可正常返回，浅检索不自动读取历史缓存正文。
+
+`fetch_related` 默认为 0。启用时，Research 从本轮已读对象中选择 `meeting.has_minute` 和 `message.links_to_document` 的目标，按目标 ID 去重，通过同一会话的 Fetch 补读妙记摘要或文档正文。这样既能复用已知关系，又能避免重复请求起点或递归遍历整个 Session。目标必须在调用者允许的来源内；有过滤条件时还必须属于本轮候选。表格、附件、群、联系人及已读对象不参与。显式 `max_fetches` 限制总数；未指定时，额外名额仅在主计划和重排完成后用于关联读取。返回的 `related_reads` 可把目标证据连接回原始命中。权限不足或预算耗尽按对象报错，保留其他证据。Planner 不能通过注入根 Fetch 或 Expand 打开此能力。
 
 消息和邮件的自动补读以可引用的正文为主。可用时同时附上会话元数据，缺少群 ID 不影响正文成为证据。若要检查实际回复或相邻讨论，通过 `query` 显式选择会话、时间范围或话题。
 

@@ -84,6 +84,17 @@ func TestCLIQueryPrintsStatusAndCursorWithoutQueryText(t *testing.T) {
 	}
 }
 
+func TestWorkflowCLIFollowsSelectedLinks(t *testing.T) {
+	t.Setenv("SFS_STORAGE_TYPE", "memory")
+	for _, command := range []string{"research", "ask"} {
+		var out, ew bytes.Buffer
+		err := run(t.Context(), []string{"--config", "../../config.demo.json", command, "评审会", "--sources", "meetings,minutes", "--fetch-top", "1", "--fetch-related", "1"}, &out, &ew)
+		if err != nil || !strings.Contains(out.String(), "最终决策由张三确认") {
+			t.Fatalf("%s: %v %.180s %.180s", command, err, out.String(), ew.String())
+		}
+	}
+}
+
 func TestIsLoopbackListen(t *testing.T) {
 	tests := []struct {
 		address string

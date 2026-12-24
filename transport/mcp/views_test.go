@@ -122,6 +122,39 @@ func TestToolSchemasCoverCallsViewsAndErrors(t *testing.T) {
 			t.Fatal("missing citations or evidence")
 		}
 	}
+	for _, name := range []string{"research", "ask"} {
+		b := call(name, schema{"query": "评审会", "sources": []string{"meetings", "minutes"}, "fetch_top_k": 1, "fetch_related": 1, "view": "compact"})
+		answer := b["answer"]
+		if name == "ask" {
+			b = b["research"].(map[string]any)
+		}
+		reads, ok := b["related_reads"].([]any)
+		if !ok || len(reads) != 1 || reads[0].(map[string]any)["relation"] != "meeting.has_minute" {
+			t.Fatalf("missing related read in %s: %v", name, reads)
+		}
+		toID := reads[0].(map[string]any)["to_id"]
+		linkedEvidence := ""
+		for _, item := range b["evidence_pack"].(map[string]any)["evidence"].([]any) {
+			ev := item.(map[string]any)
+			if ev["source_ref"].(map[string]any)["canonical_id"] == toID && strings.Contains(ev["quote"].(string), "最终决策由张三确认") {
+				linkedEvidence = ev["id"].(string)
+			}
+		}
+		if linkedEvidence == "" {
+			t.Fatal("cannot trace linked meeting decision")
+		}
+		if name == "ask" {
+			cited := false
+			for _, c := range answer.(map[string]any)["citations"].([]any) {
+				if c.(map[string]any)["evidence_id"] == linkedEvidence {
+					cited = true
+				}
+			}
+			if !cited {
+				t.Fatal("linked decision not cited")
+			}
+		}
+	}
 	if len(seen) != 10 || len(tools) != 10 {
 		t.Fatalf("seen %d of %d", len(seen), len(tools))
 	}

@@ -1,6 +1,9 @@
 package mcp
 
-import "github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
+import (
+	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/research"
+	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
+)
 
 type schema = map[string]any
 
@@ -90,9 +93,10 @@ func (s *Server) tools() []tool {
 	query := obj(schema{"source": s.sourceSchema(kernel.OpQuery), "container": refs, "filter": queryFilter,
 		"sort":  array(obj(schema{"field": text, "order": enum("asc", "desc")}, "field")),
 		"limit": positive, "cursor": str, "identity": identity, "session_id": session, "budget": budget, "view": view}, "source")
-	workflow := func(research bool) schema {
+	workflow := func(isResearch bool) schema {
 		params := schema{"query": text, "sources": sources, "filters": filters, "identity": identity, "limit": positive, "fetch_top_k": bounded(1, 20), "budget": budget, "view": view}
-		if research {
+		params["fetch_related"] = schema{"type": "integer", "minimum": 0, "maximum": research.MaxRelatedReads, "default": 0, "description": "深读时可额外补读一跳关联妙记摘要或消息中的文档。只读取允许的来源，指定过滤条件时仅限本轮候选。"}
+		if isResearch {
 			params["deep"] = schema{"type": "boolean", "default": true, "description": "设为 false 只返回候选，不再补读正文。"}
 		}
 		return obj(params, "query")
@@ -105,6 +109,7 @@ func (s *Server) tools() []tool {
 	researchOut := resultSchema(schema{
 		"session_id": str, "planner": str, "plan": object, "plan_result": object, "summary": str, "partial": boolean, "warnings": list(str), "errors": object,
 		"candidates": candidates, "sources": runs, "candidate_pack": object, "artifact_pack": object, "events": list(object),
+		"related_reads": list(schema{"type": "object", "required": []string{"from_id", "relation", "to_id"}, "properties": schema{"from_id": str, "relation": str, "to_id": str, "error": object, "cached": boolean}}),
 		"evidence_pack": schema{"type": "object", "required": []string{"session_id", "evidence"}, "properties": schema{
 			"session_id": str, "evidence": list(schema{"type": "object", "required": []string{"id", "quote", "source_ref", "source_span"}}),
 		}},

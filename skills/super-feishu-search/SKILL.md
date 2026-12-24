@@ -52,6 +52,8 @@ description: 使用 SuperFeishuSearch 在飞书文档、消息、群、联系人
 
 `feishu_research` 默认搜索并补读证据。只想筛选候选时传 `deep=false`。`view=compact` 保留证据、摘要、来源状态和告警，`view=full` 额外返回候选包和已读对象包，排查执行过程才用 `view=debug`。回答以 Evidence Pack 为依据。
 
+决议可能只写在妙记、消息可能只给文档链接时，可给 `feishu_research` 或 `feishu_ask` 传 `fetch_related:1` 或 `2`。同时允许 `meetings,minutes` 或 `messages,docs`。该项默认关闭，最多 5 个目标，只追一跳。指定过滤条件后，未进入当前候选的目标会跳过。用 `related_reads[].to_id` 对照证据的 `source_ref.canonical_id`，不要仅凭关系或会议标题推断结论。
+
 ## 基于证据问答
 
 当 `feishu_ask` 可用且用户需要综合结论时，可以直接调用它。它会执行检索、深读、证据提取，再让 Answerer 只依据 Evidence Pack 回答。

@@ -438,6 +438,12 @@ components:
         limit: {type: integer, minimum: 1, default: 40}
         deep: {type: boolean, default: true, description: Set false to return candidates without fetching documents or extracting new evidence. Ask always performs deep retrieval.}
         fetch_top_k: {type: integer, minimum: 1, maximum: 20, default: 8}
+        fetch_related:
+          type: integer
+          minimum: 0
+          maximum: 5
+          default: 0
+          description: Extra one-hop reads of meeting summaries or linked documents during deep retrieval. Explicit sources and budgets still apply. With filters, targets must be in the current candidates.
         budget: {$ref: '#/components/schemas/SearchBudget'}
     AskRequest:
       allOf:
@@ -487,6 +493,16 @@ components:
         session_id: {type: string}
         artifacts: {type: array, items: {$ref: '#/components/schemas/Artifact'}}
         relations: {type: array, items: {$ref: '#/components/schemas/Relation'}}
+        related_reads: {type: array, items: {$ref: '#/components/schemas/RelatedRead'}}
+    RelatedRead:
+      type: object
+      required: [from_id, relation, to_id]
+      properties:
+        from_id: {type: string, description: Canonical ID of the selected meeting or message}
+        relation: {type: string, enum: [meeting.has_minute, message.links_to_document]}
+        to_id: {type: string, description: Canonical ID of the requested minute or document}
+        cached: {type: boolean}
+        error: {$ref: '#/components/schemas/ErrorDetail'}
     ResearchResult:
       type: object
       required: [planner, plan, plan_result, candidate_pack, artifact_pack, evidence_pack, summary]
@@ -508,7 +524,7 @@ components:
         type: {type: string, enum: [progress, retrieval]}
         phase:
           type: string
-          enum: [capabilities, planning, retrieving, reranking, evidence, research_complete, answering, complete]
+          enum: [capabilities, planning, retrieving, reranking, related, evidence, research_complete, answering, complete]
         message: {type: string}
         time: {type: string, format: date-time}
         retrieval: {type: object, additionalProperties: true}

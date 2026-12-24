@@ -66,6 +66,9 @@ func (v view) research(r research.Result) resultView {
 		out["candidate_pack"], out["artifact_pack"] = r.CandidatePack, r.ArtifactPack
 	} else {
 		out["sources"] = r.CandidatePack.Sources
+		if len(r.ArtifactPack.RelatedReads) > 0 {
+			out["related_reads"] = r.ArtifactPack.RelatedReads
+		}
 		if len(r.EvidencePack.Evidence) == 0 {
 			out["candidates"] = compactCandidates(r.CandidatePack.Candidates)
 		}

@@ -250,3 +250,88 @@ func TestFetchCoalescesSessionAliasesBeforeBatching(t *testing.T) {
 		t.Fatalf("invalid alias mixed with valid cached result: %+v err=%v", b, err)
 	}
 }
+
+func TestRelatedResearchReadsOnlyEligibleLinksOnce(t *testing.T) {
+	var mu sync.Mutex
+	var docs []string
+	e := cliEngine(t, func(_ context.Context, s larkcli.CommandSpec) (larkcli.CommandResult, error) {
+		switch s.Args[0] {
+		case "drive":
+			return cliResult(`{"results":[]}`)
+		case "im":
+			return cliResult(`{"messages":[{"message_id":"om_one","content":"方案"},{"message_id":"om_two","content":"说明"}]}`)
+		case "api":
+			if s.Args[2] != "/open-apis/im/v1/messages/mget" {
+				return larkcli.CommandResult{}, fmt.Errorf("unexpected expansion: %v", s.Args)
+			}
+			return cliResult(`{"items":[
+				{"message_id":"om_two","chat_id":"oc_team","body":{"content":"外部链接 https://other.invalid/docx/wrong 表格 https://example.feishu.cn/sheets/s1 参考 https://example.feishu.cn/docx/second 及 https://example.feishu.cn/docx/third"}},
+				{"message_id":"om_one","chat_id":"oc_team","msg_type":"post","body":{"content":"{\"title\":\"方案\",\"content\":[[{\"tag\":\"a\",\"text\":\"第一份计划\",\"href\":\"https://example.feishu.cn/docx/first\"},{\"tag\":\"a\",\"text\":\"相同对象\",\"href\":\"https://example.feishu.cn/docx/first#b\"}]]}"}}
+			]}`)
+		case "docs":
+			url := s.Args[slices.Index(s.Args, "--doc")+1]
+			mu.Lock()
+			docs = append(docs, url)
+			mu.Unlock()
+			return cliResult(`{"document":{"content":"原文确认了责任人，另见 https://example.feishu.cn/docx/fourth"}}`)
+		}
+		return larkcli.CommandResult{}, fmt.Errorf("unexpected provider call: %v", s.Args)
+	})
+	r, err := (research.Service{Kernel: e}).Run(t.Context(), research.Request{UserRequest: planner.UserRequest{Query: "方案", Sources: []kernel.SourceID{kernel.SourceMessages, kernel.SourceDocs}, Deep: true, FetchTopK: 2, FetchRelated: 2}})
+	slices.Sort(docs)
+	if err != nil || r.PlanResult.Partial || !slices.Equal(docs, []string{"https://example.feishu.cn/docx/first", "https://example.feishu.cn/docx/second"}) || len(r.ArtifactPack.RelatedReads) != 2 || r.PlanResult.Budget.FetchesUsed != 4 || r.PlanResult.Budget.CallsUsed != 5 {
+		t.Fatalf("docs=%v reads=%+v budget=%+v partial=%v err=%v", docs, r.ArtifactPack.RelatedReads, r.PlanResult.Budget, r.PlanResult.Partial, err)
+	}
+	for _, read := range r.ArtifactPack.RelatedReads {
+		found := false
+		for _, ev := range r.EvidencePack.Evidence {
+			if ev.SourceRef.CanonicalID == read.ToID && strings.Contains(ev.Quote, "确认了责任人") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing evidence for %s", read.ToID)
+		}
+	}
+}
+
+func TestRelatedResearchBatchesMinuteSummariesAndPreservesFailures(t *testing.T) {
+	var calls atomic.Int32
+	e := cliEngine(t, func(_ context.Context, s larkcli.CommandSpec) (larkcli.CommandResult, error) {
+		switch strings.Join(s.Args[:2], " ") {
+		case "vc +search":
+			return cliResult(`{"meetings":[{"meeting_id":"one","topic":"评审"},{"meeting_id":"two","topic":"会后"}]}`)
+		case "vc +detail":
+			return cliResult(`{"meetings":[{"meeting_id":"two","topic":"会后","minute_token":"obc_two"},{"meeting_id":"one","topic":"评审","minute_token":"obc_one"}]}`)
+		case "minutes +search":
+			return cliResult(`{"minutes":[]}`)
+		case "minutes +detail":
+			calls.Add(1)
+			if slices.Contains(s.Args, "--transcript") || !slices.Contains(s.Args, "--summary") || !slices.Contains(s.Args, "obc_one,obc_two") {
+				return larkcli.CommandResult{}, fmt.Errorf("unexpected minute flags %v", s.Args)
+			}
+			return cliResult(`{"minutes":[{"minute_token":"obc_two","error":"permission denied"},{"minute_token":"obc_one","artifacts":{"summary":"决定推迟两天"}}]}`)
+		}
+		return larkcli.CommandResult{}, fmt.Errorf("extra call %v", s.Args)
+	})
+	r, err := (research.Service{Kernel: e}).Run(t.Context(), research.Request{UserRequest: planner.UserRequest{Query: "评审", Sources: []kernel.SourceID{kernel.SourceMeetings, kernel.SourceMinutes}, Deep: true, FetchTopK: 2, FetchRelated: 2}})
+	reads := r.ArtifactPack.RelatedReads
+	if err != nil || !r.PlanResult.Partial || calls.Load() != 1 || len(reads) != 2 || reads[0].Error != nil || reads[1].Error == nil || reads[1].Error.Type != kernel.ErrMissingScope || len(r.Warnings) == 0 || r.PlanResult.Budget.CallsUsed != 4 || r.PlanResult.Budget.FetchesUsed != 4 || len(r.EvidencePack.Evidence) != 3 || !strings.Contains(r.Summary, "决定推迟两天") {
+		t.Fatalf("reads=%+v warnings=%v calls=%d budget=%+v evidence=%d err=%v", reads, r.Warnings, calls.Load(), r.PlanResult.Budget, len(r.EvidencePack.Evidence), err)
+	}
+}
+
+func TestRelatedAllowanceCannotFundUnrelatedRerankReads(t *testing.T) {
+	p := &workflowProvider{}
+	e, _ := newWorkflowEngine(t, p, "memory")
+	reranker := workflowReranker(func(_ context.Context, cs []kernel.Candidate) ([]kernel.Candidate, error) {
+		out := slices.Clone(cs)
+		out[0], out[1] = out[1], out[0]
+		return out, nil
+	})
+	req := research.Request{UserRequest: planner.UserRequest{Query: "budget", Sources: []kernel.SourceID{kernel.SourceDocs}, Deep: true, FetchTopK: 1, FetchRelated: 2, Budget: kernel.SearchBudget{MaxPagesPerSource: 1}}}
+	result, err := (research.Service{Kernel: e, Reranker: reranker}).Run(t.Context(), req)
+	if err != nil || len(p.fetched) != 1 || result.PlanResult.Budget.FetchesUsed != 1 || len(result.ArtifactPack.RelatedReads) != 0 {
+		t.Fatalf("unrelated rerank used link allowance: %v budget=%+v err=%v", p.fetched, result.PlanResult.Budget, err)
+	}
+}

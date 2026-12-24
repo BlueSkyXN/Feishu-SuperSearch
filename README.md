@@ -146,6 +146,14 @@ sfs --backend mock research "A 项目延期原因和未完成任务" \
   --fetch-top 6
 ```
 
+只有会议标题命中时，可选择再读它关联的妙记摘要。以下示例从本分支构建后可离线运行：
+
+```bash
+sfs --backend mock research "评审会" --sources meetings,minutes --fetch-top 1 --fetch-related 1
+```
+
+默认不补读关联对象。开启后还可沿消息中的飞书链接读取文档正文，最多 5 个目标，只追一跳。指定来源要同时包含起点和目标。有筛选条件时，只补读本轮候选中出现的目标。详见 [CLI 参考](docs/CLI_REFERENCE.md)。
+
 执行声明式计划：
 
 ```bash

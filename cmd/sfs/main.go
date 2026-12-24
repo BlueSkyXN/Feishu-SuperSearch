@@ -681,6 +681,7 @@ func parseResearchCommand(a *appcore.App, id kernel.Identity, name string, args 
 	fs.SetOutput(ew)
 	sources := fs.String("sources", "", "来源")
 	fetchTop := fs.Int("fetch-top", 8, "读取前 N 个候选")
+	fetchRelated := fs.Int("fetch-related", 0, "额外读取最多 N 个关联妙记摘要或文档（0 关闭，最多 5）")
 	deep := true
 	if name == "research" {
 		fs.BoolVar(&deep, "deep", true, "使用 --deep=false 仅检索候选，不补读正文")
@@ -721,7 +722,7 @@ func parseResearchCommand(a *appcore.App, id kernel.Identity, name string, args 
 			return planner.UserRequest{}, nil, err
 		}
 	}
-	req := planner.UserRequest{Query: q, Sources: clicore.ParseSources(*sources), Identity: id, Limit: *limit, Deep: deep, FetchTopK: *fetchTop, Filters: filters, Budget: budget}
+	req := planner.UserRequest{Query: q, Sources: clicore.ParseSources(*sources), Identity: id, Limit: *limit, Deep: deep, FetchTopK: *fetchTop, FetchRelated: *fetchRelated, Filters: filters, Budget: budget}
 	return req, selectedPlanner, nil
 }
 
