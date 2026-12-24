@@ -106,12 +106,23 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 	}
 
 	apply := func(work fetchWork, artifact kernel.Artifact, fetchErr error, shared bool) {
-		// 共享上游读取，但每个调用方按自己的剩余字节和截止时间接收结果。
-		if fetchErr == nil && !budget.AddBytes(encodedSize(artifact)) {
-			fetchErr = &kernel.ErrorDetail{Type: kernel.ErrBudgetExhausted, ProviderID: work.provider.Descriptor().ID, Source: work.provider.Descriptor().Source, Message: "artifact exceeded byte budget"}
+		detail := kernel.DetailFromError(fetchErr)
+		if detail != nil && (detail.Subtype != "partial_projection" || artifact.Projection.Empty()) {
+			result := kernel.ArtifactResult{Ref: work.req.Ref, Error: detail, Shared: shared}
+			// 增量读取只请求缺失部分。若这次没有产出，仍保留本次明确请求且已缓存的内容。
+			if detail.Subtype == "missing_projection" {
+				if cached, ok := snapshotArtifact(ss, work.req.Ref.CanonicalID); ok && cached.Projection.Any(items[work.index].Projection) {
+					copy := *detail
+					copy.Subtype = "partial_projection"
+					result.Artifact, result.Cached, result.Error = &cached, true, &copy
+				}
+			}
+			results[work.index] = result
+			return
 		}
-		if fetchErr != nil {
-			results[work.index] = kernel.ArtifactResult{Ref: work.req.Ref, Error: kernel.DetailFromError(fetchErr), Shared: shared}
+		// 共享上游读取，但每个调用方按自己的剩余字节和截止时间接收结果。
+		if !budget.AddBytes(encodedSize(artifact)) {
+			results[work.index] = kernel.ArtifactResult{Ref: work.req.Ref, Error: &kernel.ErrorDetail{Type: kernel.ErrBudgetExhausted, ProviderID: work.provider.Descriptor().ID, Source: work.provider.Descriptor().Source, Message: "artifact exceeded byte budget"}, Shared: shared}
 			return
 		}
 		artifact.Ref = mergeRef(work.req.Ref, artifact.Ref)
@@ -146,7 +157,7 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 			artifact = mergeArtifact(cached, artifact)
 		}
 		copy := artifact
-		results[work.index] = kernel.ArtifactResult{Ref: artifact.Ref, Artifact: &copy, Shared: shared}
+		results[work.index] = kernel.ArtifactResult{Ref: artifact.Ref, Artifact: &copy, Error: detail, Shared: shared}
 		e.addEvent(rec, kernel.EventArtifactUpsert, artifact.Ref.Source, map[string]any{"artifact": artifact, "shared": shared})
 	}
 
@@ -242,7 +253,7 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 						} else {
 							itemErr = &kernel.ErrorDetail{Type: kernel.ErrNotFound, ProviderID: work.provider.Descriptor().ID, Source: work.provider.Descriptor().Source, Message: "provider returned no artifact for requested object"}
 						}
-					} else if validationErr := validateFetchedArtifact(work.provider.Descriptor(), work.req, artifact); validationErr != nil {
+					} else if validationErr := validateFetchedArtifact(work.provider.Descriptor(), work.req, artifact, callErr); validationErr != nil {
 						itemErr = validationErr
 					}
 					work.complete(artifact, itemErr)
@@ -425,7 +436,7 @@ func providerSupportsKind(descriptor kernel.ProviderDescriptor, kind kernel.Obje
 	return false
 }
 
-func validateFetchedArtifact(descriptor kernel.ProviderDescriptor, request kernel.ProviderFetchRequest, artifact kernel.Artifact) error {
+func validateFetchedArtifact(descriptor kernel.ProviderDescriptor, request kernel.ProviderFetchRequest, artifact kernel.Artifact, callErr error) error {
 	if selectionKey(request.Document) != selectionKey(artifact.Document) {
 		return &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, ProviderID: descriptor.ID, Source: descriptor.Source, Message: "文档返回范围与请求不一致"}
 	}
@@ -434,6 +445,12 @@ func validateFetchedArtifact(descriptor kernel.ProviderDescriptor, request kerne
 		return &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, ProviderID: descriptor.ID, Source: descriptor.Source, Message: "provider returned an invalid artifact projection"}
 	}
 	if !artifact.Projection.Has(request.Projection) {
+		// 仅接收 Provider 明确标注的部分结果。无标注的缺项仍按契约错误处理。
+		if request.Document == nil && artifact.Projection.Any(request.Projection) && callErr != nil {
+			if detail := kernel.DetailFromError(fetchObjectError(callErr, request.Ref)); detail != nil && detail.Subtype == "partial_projection" && detail.Type == kernel.ErrVersionIncompatible {
+				return detail
+			}
+		}
 		return &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, ProviderID: descriptor.ID, Source: descriptor.Source, Message: "provider did not materialize the requested projection", Details: map[string]any{"missing_projection": request.Projection.Missing(artifact.Projection).Strings()}}
 	}
 	return nil
@@ -581,7 +598,17 @@ func mergeArtifact(a, b kernel.Artifact) kernel.Artifact {
 	}
 	out.Chunks = mergeChunks(out.Chunks, b.Chunks)
 	if b.Summary != nil {
-		out.Summary = b.Summary
+		// 摘要与章节属于不同投影，分两次读取时不能互相覆盖。
+		summary := *b.Summary
+		if a.Summary != nil {
+			if !b.Projection.Has(kernel.ProjectionSummary) {
+				summary.Text, summary.Todos = a.Summary.Text, a.Summary.Todos
+			}
+			if !b.Projection.Has(kernel.ProjectionStructure) {
+				summary.Chapters, summary.Keywords = a.Summary.Chapters, a.Summary.Keywords
+			}
+		}
+		out.Summary = &summary
 	}
 	out.Relations = mergeRelations(out.Relations, b.Relations)
 	out.Attachments = mergeAttachments(out.Attachments, b.Attachments)

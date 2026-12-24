@@ -13,6 +13,29 @@ import (
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
 
+func TestFetchNodesKeepEachObjectErrorAndAvailableEvidence(t *testing.T) {
+	candidate := planCandidate("one", kernel.KindDocument)
+	artifact := planArtifact(candidate.Ref)
+	part := &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, Subtype: "partial_projection", Message: "缺少章节"}
+	other := planCandidate("two", kernel.KindDocument)
+	k := &executionKernel{fetchFn: func(context.Context, kernel.FetchBatchRequest) (kernel.ArtifactBatch, error) {
+		return kernel.ArtifactBatch{Partial: true, Items: []kernel.ArtifactResult{
+			{Ref: artifact.Ref, Artifact: &artifact, Error: part},
+			{Ref: other.Ref, Error: kernel.NewError(kernel.ErrMissingScope, "权限不足")},
+		}}, nil
+	}}
+	for _, op := range []kernel.PlanOp{kernel.PlanFetch, kernel.PlanMapFetch} {
+		n, _ := New(k, 1).executeNode(t.Context(), kernel.RetrievalPlan{}, kernel.PlanNode{ID: "read", Op: op, Request: json.RawMessage(`{"top_k":2}`)}, map[string]kernel.NodeResult{"in": {Candidates: []kernel.Candidate{candidate, other}}}, "")
+		if n.State != kernel.NodePartial || len(n.Artifacts) != 1 || n.Error == nil || n.Error.Subtype != "partial_fetch" {
+			t.Fatalf("%s: %+v", op, n)
+		}
+		items, ok := n.Error.Details["items"].([]kernel.ArtifactResult)
+		if !ok || len(items) != 2 || items[0].Ref.NativeID != "one" || items[0].Error != part || items[0].Artifact != nil || items[1].Error.Type != kernel.ErrMissingScope {
+			t.Fatalf("missing object issues or repeated body: %+v", n.Error)
+		}
+	}
+}
+
 func TestExecuteNodeStatefulOperationsAndPartialResults(t *testing.T) {
 	candidate := planCandidate("one", kernel.KindDocument)
 	artifact := planArtifact(candidate.Ref)

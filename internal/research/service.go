@@ -154,6 +154,13 @@ func (s Service) RunWithObserver(ctx context.Context, req Request, observer Obse
 	}
 	var sourceRuns []kernel.SourceRun
 	warnings := []string{}
+	for _, node := range plan.Nodes {
+		if node.Op == kernel.PlanFetch || node.Op == kernel.PlanMapFetch {
+			if detail := planResult.Nodes[node.ID].Error; detail != nil {
+				warnings = append(warnings, detail.Message)
+			}
+		}
+	}
 	if planResult.SessionID != "" {
 		if snap, e := s.Kernel.Session(ctx, planResult.SessionID, req.Identity); e == nil {
 			sourceRuns = snap.SourceRuns

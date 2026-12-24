@@ -340,19 +340,7 @@ func (e *Executor) executeNode(ctx context.Context, plan kernel.RetrievalPlan, n
 		req.SessionID = sessionID
 		req.Budget = plan.Budget
 		batch, err := e.kernel.Fetch(ctx, req)
-		if err != nil && len(batch.Items) == 0 {
-			return failedDetail(node.ID, err), batch.SessionID
-		}
-		for _, it := range batch.Items {
-			if it.Artifact != nil {
-				base.Artifacts = append(base.Artifacts, *it.Artifact)
-			}
-			if it.Error != nil {
-				base.State = kernel.NodePartial
-				base.Error = it.Error
-			}
-		}
-		return base, batch.SessionID
+		return fetchNodeResult(base, batch, err), batch.SessionID
 	case kernel.PlanExpand:
 		var req kernel.ExpandRequest
 		if err := json.Unmarshal(node.Request, &req); err != nil {
@@ -473,22 +461,40 @@ func (e *Executor) executeNode(ctx context.Context, plan kernel.RetrievalPlan, n
 			return base, sessionID
 		}
 		batch, err := e.kernel.Fetch(ctx, kernel.FetchBatchRequest{SessionID: sessionID, Identity: plan.Identity, Items: items, Budget: plan.Budget})
-		if err != nil && len(batch.Items) == 0 {
-			return failedDetail(node.ID, err), batch.SessionID
-		}
-		for _, it := range batch.Items {
-			if it.Artifact != nil {
-				base.Artifacts = append(base.Artifacts, *it.Artifact)
-			}
-			if it.Error != nil {
-				base.State = kernel.NodePartial
-				base.Error = it.Error
-			}
-		}
-		return base, batch.SessionID
+		return fetchNodeResult(base, batch, err), batch.SessionID
 	default:
 		return failed(node.ID, fmt.Errorf("unsupported plan op %q", node.Op)), sessionID
 	}
+}
+
+func fetchNodeResult(base kernel.NodeResult, batch kernel.ArtifactBatch, err error) kernel.NodeResult {
+	if err != nil && len(batch.Items) == 0 {
+		return failedDetail(base.NodeID, err)
+	}
+	var failures []kernel.ArtifactResult
+	for _, item := range batch.Items {
+		if item.Artifact != nil {
+			base.Artifacts = append(base.Artifacts, *item.Artifact)
+		}
+		if item.Error != nil {
+			failures = append(failures, kernel.ArtifactResult{Ref: item.Ref, Error: item.Error})
+		}
+	}
+	if batch.Partial || err != nil || len(failures) > 0 {
+		base.State = kernel.NodePartial
+	}
+	base.Error = kernel.DetailFromError(err)
+	if len(failures) == 1 && err == nil {
+		base.Error = failures[0].Error
+	} else if len(failures) > 0 {
+		// 节点只有一个 error 字段。逐项保留错误和来源，不重复携带已读正文。
+		details := map[string]any{"items": failures}
+		if err != nil {
+			details["batch_error"] = base.Error
+		}
+		base.Error = &kernel.ErrorDetail{Type: failures[0].Error.Type, Subtype: "partial_fetch", Message: fmt.Sprintf("%d 个对象未完整读取，请查看逐项错误", len(failures)), Details: details}
+	}
+	return base
 }
 
 func maxAttempts(node kernel.PlanNode) int {

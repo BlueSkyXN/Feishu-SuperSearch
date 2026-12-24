@@ -19,6 +19,7 @@ import (
 
 	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/internal/docfragment"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/internal/messagectx"
+	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/internal/minute"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
 
@@ -340,10 +341,12 @@ func (p *Provider) Fetch(ctx context.Context, reqs []kernel.ProviderFetchRequest
 			}
 		}
 		artifact, err := p.parseArtifact(r, data, generatedContent)
+		if !artifact.Projection.Empty() {
+			out = append(out, artifact)
+		}
 		if err != nil {
 			return out, err
 		}
-		out = append(out, artifact)
 	}
 	return out, nil
 }
@@ -708,6 +711,9 @@ func (p *Provider) parseArtifact(r kernel.ProviderFetchRequest, data any, genera
 	if r.Projection.Has(kernel.ProjectionRelations) {
 		a.Projection |= kernel.ProjectionRelations
 	}
+	if p.spec.Descriptor.Source == kernel.SourceMinutes {
+		return minute.Finalize(a, r.Projection)
+	}
 	if !a.Projection.Has(r.Projection) {
 		missing := r.Projection.Missing(a.Projection)
 		return kernel.Artifact{}, &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, ProviderID: p.spec.Descriptor.ID, Source: p.spec.Descriptor.Source, Message: "fetch response did not materialize the requested projection", Details: map[string]any{"missing_projection": missing.Strings()}}
@@ -732,8 +738,11 @@ func readGeneratedTranscript(root string, limit int64) (string, error) {
 	if err != nil {
 		return "", &kernel.ErrorDetail{Type: kernel.ErrUpstreamTransient, Source: kernel.SourceMinutes, Message: "read generated minute transcript failed"}
 	}
-	sort.Strings(paths)
-	if len(paths) != 1 {
+	if len(paths) == 0 {
+		// 无逐字稿时仍可读取摘要和待办。最终按实际内容校验请求的投影。
+		return "", nil
+	}
+	if len(paths) > 1 {
 		return "", &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, Source: kernel.SourceMinutes, Message: "minute transcript output did not contain exactly one text file"}
 	}
 	file, err := os.Open(paths[0])
@@ -748,11 +757,7 @@ func readGeneratedTranscript(root string, limit int64) (string, error) {
 	if int64(len(payload)) > limit {
 		return "", &kernel.ErrorDetail{Type: kernel.ErrBudgetExhausted, Source: kernel.SourceMinutes, Message: "minute transcript exceeds configured limit"}
 	}
-	text := strings.TrimSpace(string(payload))
-	if text == "" {
-		return "", &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, Source: kernel.SourceMinutes, Message: "minute transcript output is empty"}
-	}
-	return text, nil
+	return strings.TrimSpace(string(payload)), nil
 }
 func (p *Provider) parseRelations(r kernel.ProviderExpandRequest, data any) []kernel.Relation {
 	m := asMap(data)

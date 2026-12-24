@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -87,7 +86,9 @@ func ExtractEvidence(query string, pack ArtifactPack) EvidencePack {
 		if e.Text == "" {
 			return
 		}
-		e.Quote = e.Text
+		if e.Quote == "" {
+			e.Quote = e.Text
+		}
 		e.ID = stableEvidenceID(e)
 		if seen[e.ID] {
 			return
@@ -101,21 +102,25 @@ func ExtractEvidence(query string, pack ArtifactPack) EvidencePack {
 		if a.Summary != nil && strings.TrimSpace(a.Summary.Text) != "" {
 			appendEvidence(Evidence{Kind: "native_summary", ClaimType: "summary", Text: a.Summary.Text, SourceRef: a.Ref, Projection: kernel.ProjectionSummary, SourceSpan: SourceSpan{ChunkID: "native_summary"}, Confidence: .95, URL: a.Ref.URL})
 		}
-		for i, todo := range summaryTodos(a) {
-			appendEvidence(Evidence{Kind: "todo", ClaimType: "action_item", Text: todo, SourceRef: a.Ref, Projection: kernel.ProjectionSummary, SourceSpan: SourceSpan{ChunkID: fmt.Sprintf("todo_%d", i+1)}, Confidence: .9, URL: a.Ref.URL})
+		for _, todo := range summaryTodos(a) {
+			appendEvidence(todo)
 		}
 		// Each chunk contributes its passages that best match the query. The
 		// quote is the exact passage text; the span gives its rune offsets,
 		// shifted by the chunk's own start offset.
 		for _, c := range a.Chunks {
 			r := []rune(c.Text)
+			projection := a.Projection
+			if a.Ref.Kind == kernel.KindMinute && c.Kind == "chapter" {
+				projection = kernel.ProjectionStructure
+			}
 			for _, p := range selectPassages(r, splitPassages(r), terms) {
 				text := string(r[p.start:p.end])
 				if chunkBytes+len(text) > maxChunkEvidenceBytes {
 					return out
 				}
 				before := len(out.Evidence)
-				appendEvidence(Evidence{Kind: c.Kind, ClaimType: claimTypeForChunk(c.Kind), Text: text, SourceRef: a.Ref, Projection: a.Projection, SourceSpan: SourceSpan{ChunkID: c.ID, Start: c.Start + p.start, End: c.Start + p.end}, Timestamp: c.Timestamp, Confidence: .85, URL: a.Ref.URL})
+				appendEvidence(Evidence{Kind: c.Kind, ClaimType: claimTypeForChunk(c.Kind), Text: text, SourceRef: a.Ref, Projection: projection, SourceSpan: SourceSpan{ChunkID: c.ID, Start: c.Start + p.start, End: c.Start + p.end}, Timestamp: c.Timestamp, Confidence: .85, URL: a.Ref.URL})
 				if len(out.Evidence) > before {
 					chunkBytes += len(text)
 				}
@@ -160,24 +165,55 @@ func Summarize(pack EvidencePack) string {
 	}
 	return b.String()
 }
-func summaryTodos(a kernel.Artifact) []string {
+func summaryTodos(a kernel.Artifact) []Evidence {
 	if a.Summary == nil {
 		return nil
 	}
-	out := []string{}
-	for _, t := range a.Summary.Todos {
-		parts := []string{}
-		for _, k := range []string{"text", "title", "assignee", "due", "completed"} {
-			if v, ok := t[k]; ok {
-				parts = append(parts, k+"="+toString(v))
+	var out []Evidence
+	for i, t := range a.Summary.Todos {
+		// 飞书原生待办的负责人是单独的字段。引文只包含原文，序号对应源数组的位置。
+		quote, _ := t["content"].(string)
+		text := strings.TrimSpace(quote)
+		if text != "" {
+			if owners := todoOwners(t["assignees"]); len(owners) != 0 {
+				text += "（负责人：" + strings.Join(owners, "、") + "）"
 			}
+		} else {
+			var parts []string
+			for _, k := range []string{"text", "title", "assignee", "due", "completed"} {
+				if v, ok := t[k]; ok && v != nil {
+					parts = append(parts, k+"="+toString(v))
+				}
+			}
+			text = strings.Join(parts, ", ")
+			quote = text
 		}
-		if len(parts) > 0 {
-			out = append(out, strings.Join(parts, ", "))
+		if text != "" {
+			out = append(out, Evidence{Kind: "todo", ClaimType: "action_item", Text: text, Quote: quote, SourceRef: a.Ref, Projection: kernel.ProjectionSummary, SourceSpan: SourceSpan{ChunkID: fmt.Sprintf("todo_%d", i+1)}, Confidence: .9, URL: a.Ref.URL})
 		}
 	}
-	sort.Strings(out)
 	return out
+}
+
+func todoOwners(raw any) []string {
+	var owners []string
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			owners = append(owners, s)
+		}
+	}
+	switch values := raw.(type) {
+	case []string:
+		for _, s := range values {
+			add(s)
+		}
+	case []any: // JSON 回放和持久化会话。
+		for _, value := range values {
+			s, _ := value.(string)
+			add(s)
+		}
+	}
+	return owners
 }
 func stableEvidenceID(e Evidence) string {
 	key := strings.Join([]string{e.SourceRef.CanonicalID, e.SourceRef.NativeID, e.Kind, e.SourceSpan.ChunkID, fmt.Sprint(e.SourceSpan.Start), fmt.Sprint(e.SourceSpan.End), e.Text}, "\x00")
@@ -191,7 +227,7 @@ func claimTypeForChunk(kind string) string {
 		return "action_item"
 	case "decision":
 		return "decision"
-	case "summary", "abstract":
+	case "summary", "abstract", "chapter":
 		return "summary"
 	default:
 		return "fact"

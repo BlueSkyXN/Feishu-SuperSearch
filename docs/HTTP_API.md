@@ -163,6 +163,8 @@ curl -sS http://127.0.0.1:3765/v1/fetch \
 
 Artifact 只声明实际已经物化的 Projection。单项失败可能与成功项同时存在。
 
+同一次请求读取妙记的摘要、章节和逐字稿时，如果只有部分内容可用，同一个 `items[]` 可以同时有 `artifact` 和 `error`。此时 `partial=true`，`error.subtype` 为 `partial_projection`，缺项见 `error.details.missing_projection`。例如已有摘要但缺少逐字稿时，可用摘要和待办作证据；只有 `projection` 含 `content` 才表示已获得逐字稿。若只请求逐字稿且缺失，该项只返回错误。
+
 消息的 `context` 是所属群、话题或父消息等元数据。看实际聊天记录请调用上面的 Query。
 
 文档可通过每项的 `document` 对象限定范围。`outline` 只用 `structure`，`keyword`、`section`、`range` 用 `content` 并可附加 `structure`。`section` 需要 `start_block_id`，`range` 至少需要 `start_block_id`、`end_block_id` 之一。范围不同的请求分别读取，片段在 `artifact.chunks` 中返回，`artifact.document` 保留选择条件。全文和片段互不替代。
@@ -273,6 +275,8 @@ curl -sS http://127.0.0.1:3765/v1/research \
 ```
 
 每次尝试都记录在 `artifact_pack.related_reads`。`from_id` 和 `to_id` 是对象的 `canonical_id`，可以用 `to_id` 匹配 `evidence_pack.evidence[].source_ref.canonical_id`。缓存命中有 `cached=true`。权限、超时和预算不足等错误保留在对应的 `error` 中，同时返回 `partial` 和告警，已读证据仍可使用。Ask 的这些字段位于 `research` 下。SSE 有实际补读时会在 `evidence` 前发送 `related` 进度事件。
+
+补读妙记仅将摘要和待办交给问答，即使同一会话已缓存完整逐字稿。消息所链接的文档仅提供正文。主计划的一个读取节点有多项错误时，按请求顺序保留在 `plan_result.nodes[节点 ID].error.details.items`，每项包含 `ref` 和 `error`。
 
 `budget.max_fetches` 明确给出时是整个流程的上限。省略时，主计划和重排的读取数上限为 `fetch_top_k`，关联补读阶段再增加 `fetch_related` 个名额。所有阶段共用检索截止时间、调用数和字节预算。`plan_result.budget` 包括关联补读的实际消耗。
 

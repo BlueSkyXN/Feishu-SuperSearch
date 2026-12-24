@@ -163,6 +163,8 @@ provider ID + provider version + identity scope + canonical object + projection 
 
 不同文档片段独立读取，不从全文缓存取值，也不覆盖全文。相同对象、投影和范围的并发请求仍可共享一次在途调用。按 `same_projection` 将读取开关相同的请求分组，命中 `single_item_projection` 的对象单独执行。
 
+Provider 可以用 `partial_projection` 显式标记部分可用的对象。Engine 仍校验对象归属、已声明的投影和字节预算，缓存实际取得的部分，后续只读缺项。妙记的 `summary` 含摘要与待办，`structure` 含章节和关键词，`content` 表示逐字稿。三者分别合并。读取计划同时保留可用内容和逐项错误，Research 用现有内容提取证据并提示缺项。
+
 共享在途请求时，发起方只调用一次 Provider。各调用方按自己的剩余字节预算接收结果，较小的预算不会影响其他调用方。计划中的 `map_fetch` 和重排后的补读都按可读的不同对象计数。
 
 ## 8. Expand

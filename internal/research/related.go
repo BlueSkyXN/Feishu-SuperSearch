@@ -92,8 +92,7 @@ collect:
 		item := byID[read.ToID]
 		read.Cached, read.Error = item.Cached, item.Error
 		if item.Artifact != nil {
-			pack.Artifacts = append(pack.Artifacts, *item.Artifact)
-			pack.Relations = append(pack.Relations, item.Artifact.Relations...)
+			pack.Artifacts = append(pack.Artifacts, relatedArtifact(*item.Artifact, items[i].Projection))
 		} else if read.Error == nil {
 			if err != nil {
 				read.Error = kernel.DetailFromError(err)
@@ -110,4 +109,19 @@ collect:
 		warnings = append(warnings, "关联补读未完整保存："+err.Error())
 	}
 	return warnings, partial
+}
+
+// Fetch 可能合并会话中已缓存的全文。补读只把本次请求的内容交给证据提取和问答。
+func relatedArtifact(a kernel.Artifact, projection kernel.ProjectionSet) kernel.Artifact {
+	out := kernel.Artifact{Ref: a.Ref, Projection: a.Projection & projection, Version: a.Version, Provenance: a.Provenance}
+	out.Provenance.RawRef = nil
+	switch projection {
+	case kernel.ProjectionSummary:
+		if a.Summary != nil {
+			out.Summary = &kernel.NativeSummary{Text: a.Summary.Text, Todos: a.Summary.Todos}
+		}
+	case kernel.ProjectionContent:
+		out.Chunks = a.Chunks
+	}
+	return out
 }

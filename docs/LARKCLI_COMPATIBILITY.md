@@ -62,6 +62,8 @@ Base/Sheets 不参加默认全局 Search。
 
 `minutes +detail --transcript` 会把转写保存为文件，而不是直接放入 stdout。Adapter 会显式传入一次性 `--output-dir`，在大小限制内读取唯一的 transcript 文本，然后删除临时目录；不会把 `minutes/` 写到仓库工作目录。仓库忽略规则、Docker context 和源码打包也都排除意外残留的 `minutes/`。
 
+没有转写文件或文件为空时，组合请求可以返回已取得的摘要、待办或章节，同时报告缺少 `content`。多个文件、读文件失败和超过大小上限仍按错误处理。待办的 `content` 用作引文，`assignees` 显示在证据文字中。章节的 `title` 和 `summary_content` 对应 `chapter_N`，待办对应 `todo_N`，两者的编号从各自源数组的第 1 项开始。
+
 ## 3. 版本漂移
 
 Parser 策略：

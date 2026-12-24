@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -321,6 +323,47 @@ func TestRelatedResearchBatchesMinuteSummariesAndPreservesFailures(t *testing.T)
 	}
 }
 
+func TestRelatedMinuteReusesSummaryWithoutReturningCachedTranscript(t *testing.T) {
+	var reads atomic.Int32
+	e := cliEngine(t, func(_ context.Context, s larkcli.CommandSpec) (larkcli.CommandResult, error) {
+		switch strings.Join(s.Args[:2], " ") {
+		case "vc +search":
+			return cliResult(`{"meetings":[{"meeting_id":"one","topic":"评审"}]}`)
+		case "vc +detail":
+			return cliResult(`{"meetings":[{"meeting_id":"one","topic":"评审","minute_token":"obc_one"}]}`)
+		case "minutes +search":
+			return cliResult(`{"minutes":[]}`)
+		case "minutes +detail":
+			reads.Add(1)
+			if s.Dir == "" || !slices.Contains(s.Args, "--transcript") {
+				return larkcli.CommandResult{}, fmt.Errorf("unexpected transcript command: %v", s.Args)
+			}
+			if err := os.WriteFile(filepath.Join(s.Dir, "transcript.txt"), []byte("旧会话逐字稿"), 0600); err != nil {
+				return larkcli.CommandResult{}, err
+			}
+			return cliResult(`{"minutes":[{"minute_token":"obc_one","artifacts":{"summary":"决定推迟两天","chapters":[{"title":"旧章节"}],"todos":[{"content":"跟进进度"}]}}]}`)
+		}
+		return larkcli.CommandResult{}, fmt.Errorf("unexpected call %v", s.Args)
+	})
+	ref := kernel.ObjectRef{Kind: kernel.KindMinute, Source: kernel.SourceMinutes, NativeID: "obc_one"}
+	seed, err := e.Fetch(t.Context(), kernel.FetchBatchRequest{Items: []kernel.FetchRequest{{Ref: ref, Projection: kernel.ProjectionSummary | kernel.ProjectionStructure | kernel.ProjectionContent}}})
+	if err != nil || seed.Partial || len(seed.Items) != 1 || len(seed.Items[0].Artifact.Chunks) < 2 {
+		t.Fatalf("seed=%+v err=%v", seed, err)
+	}
+	r, err := (research.Service{Kernel: e, Planner: relationTestReusePlanner{seed.SessionID}}).Run(t.Context(), research.Request{UserRequest: planner.UserRequest{Query: "评审", Sources: []kernel.SourceID{kernel.SourceMeetings, kernel.SourceMinutes}, Deep: true, FetchTopK: 1, FetchRelated: 1}})
+	if err != nil || r.PlanResult.Partial || len(r.ArtifactPack.RelatedReads) != 1 || !r.ArtifactPack.RelatedReads[0].Cached || reads.Load() != 1 || len(r.ArtifactPack.Artifacts) != 2 {
+		t.Fatalf("reads=%+v err=%v", r.ArtifactPack.RelatedReads, err)
+	}
+	a := r.ArtifactPack.Artifacts[1]
+	if a.Projection != kernel.ProjectionSummary || len(a.Chunks) != 0 || len(a.Metadata) != 0 || a.Provenance.RawRef != nil || a.Summary == nil || len(a.Summary.Chapters) != 0 || !strings.Contains(r.Summary, "跟进进度") || strings.Contains(r.Summary, "旧") {
+		t.Fatalf("summary-only read returned extra content: projection=%v summary=%s", a.Projection, r.Summary)
+	}
+	cached, err := e.Fetch(t.Context(), kernel.FetchBatchRequest{SessionID: seed.SessionID, Items: []kernel.FetchRequest{{Ref: ref, Projection: kernel.ProjectionContent}}})
+	if err != nil || !cached.Items[0].Cached || cached.Items[0].Artifact.Chunks[0].Text != "旧会话逐字稿" {
+		t.Fatalf("scope reduction changed session: %+v err=%v", cached, err)
+	}
+}
+
 func TestRelatedAllowanceCannotFundUnrelatedRerankReads(t *testing.T) {
 	p := &workflowProvider{}
 	e, _ := newWorkflowEngine(t, p, "memory")
@@ -333,5 +376,71 @@ func TestRelatedAllowanceCannotFundUnrelatedRerankReads(t *testing.T) {
 	result, err := (research.Service{Kernel: e, Reranker: reranker}).Run(t.Context(), req)
 	if err != nil || len(p.fetched) != 1 || result.PlanResult.Budget.FetchesUsed != 1 || len(result.ArtifactPack.RelatedReads) != 0 {
 		t.Fatalf("unrelated rerank used link allowance: %v budget=%+v err=%v", p.fetched, result.PlanResult.Budget, err)
+	}
+}
+
+func TestResearchKeepsAvailableMinuteEvidenceWithoutTranscript(t *testing.T) {
+	var calls atomic.Int32
+	e := cliEngine(t, func(_ context.Context, s larkcli.CommandSpec) (larkcli.CommandResult, error) {
+		if s.Args[1] == "+search" {
+			return cliResult(`{"minutes":[{"minute_token":"obc_one","title":"上线评审"}]}`)
+		}
+		calls.Add(1)
+		return cliResult(`{"minutes":[{"minute_token":"obc_one","artifacts":{"summary":"确认周四上线","todos":[{"content":"完成回归","assignees":["张三"]}],"chapters":[],"keywords":[],"transcript_file":""}}]}`)
+	})
+	req := research.Request{UserRequest: planner.UserRequest{Query: "评审", Sources: []kernel.SourceID{kernel.SourceMinutes}, Deep: true, FetchTopK: 1}}
+	r, err := (research.Service{Kernel: e}).Run(t.Context(), req)
+	if err != nil || !r.PlanResult.Partial || len(r.ArtifactPack.Artifacts) != 1 || len(r.EvidencePack.Evidence) != 2 || !strings.Contains(r.Summary, "确认周四上线") || !strings.Contains(r.Summary, "完成回归") || len(r.Warnings) == 0 || calls.Load() != 1 {
+		t.Fatalf("summary lost, calls=%d partial=%v warnings=%v evidence=%d err=%v", calls.Load(), r.PlanResult.Partial, r.Warnings, len(r.EvidencePack.Evidence), err)
+	}
+	a := r.ArtifactPack.Artifacts[0]
+	if !a.Projection.Has(kernel.ProjectionSummary) || a.Projection.Any(kernel.ProjectionContent|kernel.ProjectionStructure) || len(a.Chunks) != 0 {
+		t.Fatalf("fabricated transcript or chapters: %+v", a)
+	}
+	get := func(projection kernel.ProjectionSet) kernel.ArtifactResult {
+		b, err := e.Fetch(t.Context(), kernel.FetchBatchRequest{SessionID: r.PlanResult.SessionID, Items: []kernel.FetchRequest{{Ref: a.Ref, Projection: projection}}})
+		if err != nil || len(b.Items) != 1 {
+			t.Fatalf("fetch: err=%v items=%d", err, len(b.Items))
+		}
+		return b.Items[0]
+	}
+	if got := get(kernel.ProjectionSummary); got.Error != nil || !got.Cached || calls.Load() != 1 {
+		t.Fatalf("summary was not cached: %+v", got)
+	}
+	if got := get(kernel.ProjectionContent); got.Error == nil || got.Cached || got.Artifact != nil || calls.Load() != 2 {
+		t.Fatalf("content-only fetch must fail: %+v", got)
+	}
+	if got := get(kernel.ProjectionSummary | kernel.ProjectionContent); got.Error == nil || got.Error.Subtype != "partial_projection" || got.Artifact == nil || got.Artifact.Summary.Text != "确认周四上线" || calls.Load() != 3 {
+		t.Fatalf("retry dropped cached summary: %+v", got)
+	}
+}
+
+func TestPartialMinuteBatchChargesBytesAndMergesSummaryWithChapters(t *testing.T) {
+	e := cliEngine(t, func(_ context.Context, s larkcli.CommandSpec) (larkcli.CommandResult, error) {
+		if !slices.Contains(s.Args, "--summary") {
+			return cliResult(`{"minutes":[{"minute_token":"first","artifacts":{"chapters":[{"title":"结论","summary_content":"本周五复查"}]}}]}`)
+		}
+		return cliResult(`{"minutes":[{"minute_token":"second","artifacts":{"summary":"另一个摘要","chapters":[{"title":"开场"}]}},{"minute_token":"first","artifacts":{"summary":"原摘要","todos":[{"content":"验收"}]}}]}`)
+	})
+	want := kernel.ProjectionSummary | kernel.ProjectionStructure
+	req := kernel.FetchBatchRequest{}
+	for _, id := range []string{"first", "second"} {
+		req.Items = append(req.Items, kernel.FetchRequest{Ref: kernel.ObjectRef{Source: kernel.SourceMinutes, Kind: kernel.KindMinute, NativeID: id}, Projection: want})
+	}
+	b, err := e.Fetch(t.Context(), req)
+	if err != nil || !b.Partial || len(b.Items) != 2 || b.Budget.CallsUsed != 1 || b.Budget.BytesUsed == 0 || b.Items[0].Error == nil || b.Items[0].Error.Subtype != "partial_projection" || b.Items[0].Artifact == nil || b.Items[1].Error != nil || b.Items[1].Artifact == nil {
+		t.Fatalf("batch did not distinguish partial and complete results: %+v, err=%v", b, err)
+	}
+	req.SessionID = b.SessionID
+	b, err = e.Fetch(t.Context(), req)
+	a := b.Items[0].Artifact
+	if err != nil || b.Partial || !b.Items[1].Cached || a == nil || !a.Projection.Has(want) || a.Summary == nil || a.Summary.Text != "原摘要" || len(a.Summary.Todos) != 1 || len(a.Chunks) != 1 || a.Chunks[0].Text != "结论\n本周五复查" || a.Projection.Has(kernel.ProjectionContent) {
+		t.Fatalf("incremental fetch lost summary or claimed transcript: %+v err=%v", a, err)
+	}
+	req.SessionID = ""
+	req.Budget.MaxBytes = 1
+	b, err = e.Fetch(t.Context(), req)
+	if err != nil || len(b.Items) != 2 || b.Items[0].Artifact != nil || b.Items[0].Error == nil || b.Items[0].Error.Type != kernel.ErrBudgetExhausted {
+		t.Fatalf("partial result bypassed byte budget: %+v, err=%v", b, err)
 	}
 }

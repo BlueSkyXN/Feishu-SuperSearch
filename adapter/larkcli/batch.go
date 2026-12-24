@@ -163,7 +163,8 @@ func (p *Provider) fetchBatch(ctx context.Context, reqs []kernel.ProviderFetchRe
 			a, parseErr := p.parseArtifact(byID[id], item, "")
 			if parseErr != nil {
 				failures[id] = p.annotate(parseErr)
-			} else {
+			}
+			if !a.Projection.Empty() {
 				out = append(out, a)
 			}
 		}

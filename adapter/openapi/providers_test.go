@@ -118,7 +118,7 @@ func TestMinutesSearchAndFetch(t *testing.T) {
 		case "/open-apis/minutes/v1/minutes/min1":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"minute":{"token":"min1","title":"上线评审"}}}`))
 		case "/open-apis/minutes/v1/minutes/min1/artifacts":
-			_, _ = w.Write([]byte(`{"code":0,"data":{"summary":"决定延期三天","minute_todos":[{"content":"补测试"}],"minute_chapters":[{"title":"结论"}],"transcript":"测试环境未就绪"}}`))
+			_, _ = w.Write([]byte(`{"code":0,"data":{"summary":"决定延期三天","minute_todos":[{"content":"补测试"}],"minute_chapters":[{"title":"结论","summary_content":"周四复查"}],"transcript":"测试环境未就绪"}}`))
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
@@ -131,7 +131,7 @@ func TestMinutesSearchAndFetch(t *testing.T) {
 		t.Fatalf("page=%+v err=%v", page, err)
 	}
 	artifacts, err := provider.Fetch(context.Background(), []kernel.ProviderFetchRequest{{Ref: page.Candidates[0].Ref, Projection: kernel.ProjectionSummary | kernel.ProjectionContent | kernel.ProjectionStructure}})
-	if err != nil || len(artifacts) != 1 || artifacts[0].Summary == nil || artifacts[0].Summary.Text != "决定延期三天" || len(artifacts[0].Chunks) < 2 {
+	if err != nil || len(artifacts) != 1 || artifacts[0].Summary == nil || artifacts[0].Summary.Text != "决定延期三天" || len(artifacts[0].Chunks) != 2 || artifacts[0].Chunks[1].Text != "结论\n周四复查" {
 		t.Fatalf("artifacts=%+v err=%v", artifacts, err)
 	}
 }
@@ -143,7 +143,7 @@ func TestMinutesFetchRejectsMissingRequestedContent(t *testing.T) {
 		case "/open-apis/minutes/v1/minutes/min1":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"minute":{"minute_token":"min1"}}}`))
 		case "/open-apis/minutes/v1/minutes/min1/artifacts":
-			_, _ = w.Write([]byte(`{"code":0,"data":{"summary":"只有摘要"}}`))
+			_, _ = w.Write([]byte(`{"code":0,"data":{"summary":"只有摘要","minute_todos":[{"content":"确认验收","assignees":["张三"]}]}}`))
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
@@ -151,9 +151,14 @@ func TestMinutesFetchRejectsMissingRequestedContent(t *testing.T) {
 	defer server.Close()
 	client, _ := NewClient(ClientConfig{AppID: "cli_test", BaseURL: server.URL, Token: "x", HTTPClient: server.Client()})
 	ref := kernel.ObjectRef{NativeID: "min1", CanonicalID: "feishu:s:minute:min1", Kind: kernel.KindMinute, Source: kernel.SourceMinutes}
-	_, err := NewMinutesProvider(client).Fetch(context.Background(), []kernel.ProviderFetchRequest{{Ref: ref, Projection: kernel.ProjectionContent}})
+	p := NewMinutesProvider(client)
+	_, err := p.Fetch(context.Background(), []kernel.ProviderFetchRequest{{Ref: ref, Projection: kernel.ProjectionContent}})
 	if detail := kernel.DetailFromError(err); err == nil || detail.Type != kernel.ErrVersionIncompatible {
 		t.Fatalf("error=%v detail=%+v", err, detail)
+	}
+	out, err := p.Fetch(t.Context(), []kernel.ProviderFetchRequest{{Ref: ref, Projection: kernel.ProjectionContent | kernel.ProjectionSummary}})
+	if err == nil || kernel.DetailFromError(err).Subtype != "partial_projection" || len(out) != 1 || out[0].Projection != kernel.ProjectionSummary || len(out[0].Chunks) > 0 || out[0].Summary == nil || len(out[0].Summary.Todos) != 1 {
+		t.Fatalf("missing transcript discarded summary: artifacts=%+v err=%v", out, err)
 	}
 }
 
