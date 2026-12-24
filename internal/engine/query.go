@@ -16,6 +16,11 @@ func (e *Engine) Query(ctx context.Context, req kernel.QueryRequest) (kernel.Que
 	if req.Source == "" {
 		return kernel.QuerySnapshot{}, &kernel.ErrorDetail{Type: kernel.ErrInvalidRequest, Message: "source is required"}
 	}
+	if req.Container != nil {
+		if err := validateRefIdentity(*req.Container, req.Identity); err != nil {
+			return kernel.QuerySnapshot{}, err
+		}
+	}
 	if req.Limit <= 0 {
 		req.Limit = 50
 	}
@@ -49,7 +54,7 @@ func (e *Engine) Query(ctx context.Context, req kernel.QueryRequest) (kernel.Que
 		page.HasMore = false
 		page.NextCursor = ""
 	}
-	run := kernel.SourceRun{ProviderID: p.Descriptor().ID, Source: req.Source, Pages: 1, ElapsedMS: time.Since(started).Milliseconds()}
+	run := kernel.SourceRun{ProviderID: p.Descriptor().ID, Source: req.Source, Filters: page.Filters, Pages: 1, ElapsedMS: time.Since(started).Milliseconds()}
 	if err != nil {
 		run.Status = statusForError(err)
 		run.Error = kernel.DetailFromError(err)

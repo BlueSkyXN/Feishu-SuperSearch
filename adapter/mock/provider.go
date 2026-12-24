@@ -3,7 +3,6 @@ package mock
 import (
 	"context"
 	"encoding/base64"
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -94,15 +93,19 @@ func (p *Provider) Search(_ context.Context, r kernel.ProviderSearchRequest) (ke
 		matches[i].Ref.ProviderID = p.desc.ID
 		matches[i].DiscoveredBy = []kernel.Discovery{{ProviderID: p.desc.ID, Source: p.desc.Source, Rank: i + 1, Score: matches[i].NativeScore}}
 	}
-	return paginate(matches, r.PageSize, r.Cursor), nil
+	page := paginate(matches, r.PageSize, r.Cursor)
+	page.Filters = r.Filters.Usage("after", "before")
+	return page, nil
 }
 func (p *Provider) Query(ctx context.Context, r kernel.ProviderQueryRequest) (kernel.CandidatePage, error) {
-	query := fmt.Sprint(r.Filter["query"])
+	query, _ := r.Filter["query"].(string)
 	page, err := p.Search(ctx, kernel.ProviderSearchRequest{Query: query, Identity: r.Identity, PageSize: r.Limit, Cursor: r.Cursor})
 	if err != nil {
 		return page, err
 	}
+	page.Filters = r.FilterUsage("query")
 	if completed, ok := r.Filter["completed"].(bool); ok {
+		page.Filters = r.FilterUsage("query", "completed")
 		out := page.Candidates[:0]
 		for _, c := range page.Candidates {
 			a, _ := p.artifactForRef(c.Ref)

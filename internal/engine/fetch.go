@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -29,6 +30,11 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 	if len(req.Items) == 0 {
 		return kernel.ArtifactBatch{}, &kernel.ErrorDetail{Type: kernel.ErrInvalidRequest, Message: "fetch items are required"}
 	}
+	for _, item := range req.Items {
+		if err := item.Document.Validate(item.Projection); err != nil {
+			return kernel.ArtifactBatch{}, kernel.NewError(kernel.ErrInvalidRequest, err.Error())
+		}
+	}
 	rec, err := e.getOrCreateSession(ctx, req.SessionID, req.Identity)
 	if err != nil {
 		return kernel.ArtifactBatch{}, err
@@ -36,10 +42,10 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 	budget := budgetctl.ForRequest(ctx, req.Budget)
 	callCtx, cancel := context.WithDeadline(ctx, budget.Deadline())
 	defer cancel()
-	items := dedupFetchItems(req.Items)
+	ss := rec.Snapshot(false)
+	items := prepareFetchItems(req, ss, reusingSession)
 	results := make([]kernel.ArtifactResult, len(items))
 	works := make([]fetchWork, 0, len(items))
-	ss := rec.Snapshot(false)
 	// fresh holds only what this request newly materialized from providers.
 	// Cached artifacts read from the snapshot must not be written back below,
 	// otherwise a slow request would overwrite the artifacts a concurrent
@@ -48,18 +54,8 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 	var artifactMu sync.Mutex
 	for i, item := range items {
 		ref := item.Ref
-		if item.Projection.Empty() {
-			results[i] = kernel.ArtifactResult{Ref: ref, Error: &kernel.ErrorDetail{Type: kernel.ErrInvalidRequest, Message: "fetch projection is required"}}
-			continue
-		}
-		if known, ok := knownSessionRef(ss, ref); ok {
-			ref = known
-		} else if reusingSession {
-			results[i] = kernel.ArtifactResult{Ref: ref, Error: &kernel.ErrorDetail{Type: kernel.ErrInvalidRequest, Message: "fetch ref is not present in the selected session"}}
-			continue
-		}
-		if err := validateRefIdentity(ref, req.Identity); err != nil {
-			results[i] = kernel.ArtifactResult{Ref: ref, Error: kernel.DetailFromError(err)}
+		if item.err != nil {
+			results[i] = kernel.ArtifactResult{Ref: ref, Error: item.err}
 			continue
 		}
 		if ref.ScopeKey == "" {
@@ -68,11 +64,15 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 		if ref.CanonicalID == "" && ref.NativeID != "" {
 			ref.CanonicalID = kernel.BuildCanonicalID(ref.ScopeKey, ref.Kind, ref.NativeID)
 		}
-		item.Ref = ref
-		if existing, ok := snapshotArtifact(ss, ref.CanonicalID); ok && existing.Projection.Has(item.Projection) {
-			a := existing
-			results[i] = kernel.ArtifactResult{Ref: ref, Artifact: &a, Cached: true}
-			continue
+		missing := item.Projection
+		if item.Document == nil {
+			if existing, ok := snapshotArtifact(ss, ref.CanonicalID); ok {
+				missing = item.Projection.Missing(existing.Projection)
+				if missing.Empty() {
+					results[i] = kernel.ArtifactResult{Ref: ref, Artifact: &existing, Cached: true}
+					continue
+				}
+			}
 		}
 		p, perr := e.providerForRef(ref, kernel.OpFetch)
 		if perr != nil {
@@ -83,6 +83,10 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 			results[i] = kernel.ArtifactResult{Ref: ref, Error: kernel.DetailFromError(verr)}
 			continue
 		}
+		if item.Document != nil && (!p.Descriptor().SupportsDocumentSelection || (ref.Kind != "" && ref.Kind != kernel.KindDocument)) {
+			results[i] = kernel.ArtifactResult{Ref: ref, Error: kernel.NewError(kernel.ErrUnsupported, "当前对象或后端不支持文档局部读取")}
+			continue
+		}
 		if ref.Source != "" && p.Descriptor().Source != ref.Source {
 			results[i] = kernel.ArtifactResult{Ref: ref, Error: &kernel.ErrorDetail{Type: kernel.ErrInvalidRequest, ProviderID: p.Descriptor().ID, Source: ref.Source, Message: "object source does not match selected provider"}}
 			continue
@@ -91,19 +95,12 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 			results[i] = kernel.ArtifactResult{Ref: ref, Error: &kernel.ErrorDetail{Type: kernel.ErrInvalidRequest, ProviderID: p.Descriptor().ID, Source: p.Descriptor().Source, Message: "object kind is not supported by selected provider"}}
 			continue
 		}
-		missing := item.Projection
-		if existing, ok := snapshotArtifact(ss, ref.CanonicalID); ok {
-			missing = item.Projection.Missing(existing.Projection)
-		}
-		if missing == 0 {
-			missing = item.Projection
-		}
 		if unsupported := missing &^ p.Descriptor().FetchableProjection; unsupported != 0 {
 			results[i] = kernel.ArtifactResult{Ref: ref, Error: &kernel.ErrorDetail{Type: kernel.ErrUnsupported, ProviderID: p.Descriptor().ID, Source: p.Descriptor().Source, Message: "requested projection is not supported by provider", Details: map[string]any{"projection": unsupported.Strings()}}}
 			continue
 		}
-		providerReq := kernel.ProviderFetchRequest{Ref: ref, Projection: missing, Identity: req.Identity, SessionID: rec.ID}
-		key := fmt.Sprintf("%s|%s|%d|%s|%s", ref.ScopeKey, ref.CanonicalID, missing, p.Descriptor().ID, p.Descriptor().Version)
+		providerReq := kernel.ProviderFetchRequest{Ref: ref, Projection: missing, Document: item.Document, Identity: req.Identity, SessionID: rec.ID}
+		key := fmt.Sprintf("%s|%s|%d|%s|%s|%s", ref.ScopeKey, ref.CanonicalID, missing, p.Descriptor().ID, p.Descriptor().Version, selectionKey(item.Document))
 		leader, complete, wait := e.flights.Acquire(key)
 		works = append(works, fetchWork{index: i, req: providerReq, provider: p, key: key, leader: leader, complete: complete, wait: wait})
 	}
@@ -125,6 +122,11 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 			relations = append(relations, relation)
 		}
 		artifact.Relations = mergeRelations(nil, relations)
+		// 片段只属于这次读取。不能用缓存的全文补齐它，也不能把它写成已读全文。
+		if work.req.Document != nil {
+			results[work.index] = kernel.ArtifactResult{Ref: artifact.Ref, Artifact: &artifact, Shared: shared}
+			return
+		}
 		// The response must cover everything this request asked for: merge in
 		// what this request's earlier fetchers materialized (fresh) and what
 		// was already cached when the request started (ss). fresh stays the
@@ -146,7 +148,15 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 
 	sem := make(chan struct{}, e.cfg.GlobalConcurrency)
 	var wg sync.WaitGroup
-	groups := map[kernel.ProviderID][]fetchWork{}
+	type batchKey struct {
+		provider   kernel.ProviderID
+		projection kernel.ProjectionSet
+		single     bool
+	}
+	groups := map[batchKey][]fetchWork{}
+	// 在分组和并发调度前保留请求中靠前的对象。各批仍需向共享账本原子预留实际预算。
+	initial := budget.Snapshot()
+	remaining := initial.MaxFetches - initial.FetchesUsed
 	for _, work := range works {
 		work := work
 		if !work.leader {
@@ -158,12 +168,24 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 			}()
 			continue
 		}
-		groups[work.provider.Descriptor().ID] = append(groups[work.provider.Descriptor().ID], work)
+		if remaining <= 0 {
+			err := kernel.NewError(kernel.ErrBudgetExhausted, "fetch budget exhausted")
+			work.complete(kernel.Artifact{}, err)
+			apply(work, kernel.Artifact{}, err, false)
+			continue
+		}
+		remaining--
+		desc := work.provider.Descriptor()
+		k := batchKey{provider: desc.ID, single: work.req.Document != nil || work.req.Projection.Any(desc.BatchLimits.SingleItemProjection)}
+		if desc.BatchLimits.SameProjection {
+			k.projection = work.req.Projection
+		}
+		groups[k] = append(groups[k], work)
 	}
 
-	for _, group := range groups {
+	for k, group := range groups {
 		maxBatch := group[0].provider.Descriptor().BatchLimits.MaxFetchItems
-		if maxBatch <= 0 {
+		if k.single || maxBatch <= 0 {
 			maxBatch = 1
 		}
 		for start := 0; start < len(group); start += maxBatch {
@@ -177,13 +199,18 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				if !budget.Reserve(kernel.CostEstimate{Calls: 1, Fetches: len(chunk)}) {
+				// 批次大于剩余读取预算时仍处理可以容纳的对象，并为其余对象逐项报错。
+				reserved := reserveFetchBatch(budget, len(chunk))
+				if reserved < len(chunk) {
 					err := &kernel.ErrorDetail{Type: kernel.ErrBudgetExhausted, Message: "fetch budget exhausted"}
-					for _, work := range chunk {
+					for _, work := range chunk[reserved:] {
 						work.complete(kernel.Artifact{}, err)
 						apply(work, kernel.Artifact{}, err, false)
 					}
-					return
+					if reserved == 0 {
+						return
+					}
+					chunk = chunk[:reserved]
 				}
 				fetcher, ok := chunk[0].provider.(kernel.Fetcher)
 				if !ok {
@@ -243,6 +270,16 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 			r.Artifacts[id] = a
 			r.Relations = mergeRelations(r.Relations, a.Relations)
 		}
+		if !reusingSession {
+			for _, result := range results {
+				if a := result.Artifact; a != nil && a.Document != nil {
+					if _, exists := r.Candidates[a.Ref.CanonicalID]; exists {
+						continue
+					}
+					r.Candidates[a.Ref.CanonicalID] = kernel.Candidate{Ref: a.Ref, Kind: a.Ref.Kind, Source: a.Ref.Source, AvailableProjection: kernel.ProjectionStructure | kernel.ProjectionContent}
+				}
+			}
+		}
 		r.Budget = state
 	})
 	batch := kernel.ArtifactBatch{SessionID: rec.ID, Items: results, Partial: partial, Budget: state}
@@ -250,9 +287,40 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 		return batch, sessionPersistenceError(err, "save_fetch")
 	}
 	if partial && len(works) == 0 {
+		for _, result := range results {
+			if result.Artifact != nil {
+				return batch, nil
+			}
+		}
+		if len(results) == 1 && results[0].Error != nil {
+			return batch, results[0].Error
+		}
 		return batch, &kernel.ErrorDetail{Type: kernel.ErrUnsupported, Message: "no fetch item could be executed"}
 	}
 	return batch, nil
+}
+
+func reserveFetchBatch(budget budgetctl.Account, count int) int {
+	for count > 0 {
+		if budget.Reserve(kernel.CostEstimate{Calls: 1, Fetches: count}) {
+			return count
+		}
+		state := budget.Snapshot()
+		remaining := state.MaxFetches - state.FetchesUsed
+		if remaining >= count {
+			break // 调用次数或时间预算已耗尽。
+		}
+		count = remaining
+	}
+	return 0
+}
+
+func selectionKey(selection *kernel.DocumentSelection) string {
+	if selection == nil {
+		return ""
+	}
+	b, _ := json.Marshal(selection)
+	return string(b)
 }
 
 // snapshotArtifact finds an artifact in an immutable session snapshot. The
@@ -267,32 +335,52 @@ func snapshotArtifact(ss kernel.SessionSnapshot, canonicalID string) (kernel.Art
 	return kernel.Artifact{}, false
 }
 
-func knownSessionRef(snapshot kernel.SessionSnapshot, requested kernel.ObjectRef) (kernel.ObjectRef, bool) {
-	refs := make([]kernel.ObjectRef, 0, len(snapshot.Candidates)+len(snapshot.Artifacts)+2*len(snapshot.Relations))
+type sessionRefIndex struct {
+	canonical map[string]kernel.ObjectRef
+	native    map[string][]kernel.ObjectRef
+}
+
+func indexSessionRefs(snapshot kernel.SessionSnapshot) sessionRefIndex {
+	index := sessionRefIndex{canonical: make(map[string]kernel.ObjectRef), native: make(map[string][]kernel.ObjectRef)}
+	add := func(ref kernel.ObjectRef) {
+		if ref.CanonicalID != "" {
+			if _, exists := index.canonical[ref.CanonicalID]; !exists {
+				index.canonical[ref.CanonicalID] = ref
+			}
+		}
+		if ref.NativeID != "" {
+			index.native[ref.NativeID] = append(index.native[ref.NativeID], ref)
+		}
+	}
+	identity := kernel.Identity{ScopeKey: snapshot.ScopeKey}.Normalized()
 	for _, candidate := range snapshot.Candidates {
-		refs = append(refs, candidate.Ref)
+		add(candidate.Ref)
 	}
 	for _, artifact := range snapshot.Artifacts {
-		refs = append(refs, artifact.Ref)
+		add(artifact.Ref)
 		// Older snapshots may contain relations only inside Artifact.
-		identity := kernel.Identity{ScopeKey: snapshot.ScopeKey}.Normalized()
 		for _, relation := range artifact.Relations {
 			for _, ref := range []kernel.ObjectRef{normalizeRelationRef(relation.From, artifact.Ref, identity), normalizeRelationRef(relation.To, kernel.ObjectRef{}, identity)} {
 				if ref.Validate() == nil && validateRefIdentity(ref, identity) == nil {
-					refs = append(refs, ref)
+					add(ref)
 				}
 			}
 		}
 	}
 	for _, relation := range snapshot.Relations {
-		refs = append(refs, relation.From, relation.To)
+		add(relation.From)
+		add(relation.To)
 	}
-	for _, known := range refs {
-		if requested.CanonicalID != "" && known.CanonicalID == requested.CanonicalID {
-			return known, true
-		}
-		if requested.NativeID != "" && requested.NativeID == known.NativeID &&
-			(requested.Source == "" || requested.Source == known.Source) &&
+	return index
+}
+
+func (index sessionRefIndex) lookup(requested kernel.ObjectRef) (kernel.ObjectRef, bool) {
+	if requested.CanonicalID != "" {
+		ref, ok := index.canonical[requested.CanonicalID]
+		return ref, ok
+	}
+	for _, known := range index.native[requested.NativeID] {
+		if (requested.Source == "" || requested.Source == known.Source) &&
 			(requested.Kind == "" || requested.Kind == known.Kind) {
 			return known, true
 		}
@@ -336,6 +424,9 @@ func providerSupportsKind(descriptor kernel.ProviderDescriptor, kind kernel.Obje
 }
 
 func validateFetchedArtifact(descriptor kernel.ProviderDescriptor, request kernel.ProviderFetchRequest, artifact kernel.Artifact) error {
+	if selectionKey(request.Document) != selectionKey(artifact.Document) {
+		return &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, ProviderID: descriptor.ID, Source: descriptor.Source, Message: "文档返回范围与请求不一致"}
+	}
 	allowed := descriptor.ReturnedProjection | descriptor.FetchableProjection
 	if artifact.Projection.Empty() || artifact.Projection&^allowed != 0 {
 		return &kernel.ErrorDetail{Type: kernel.ErrVersionIncompatible, ProviderID: descriptor.ID, Source: descriptor.Source, Message: "provider returned an invalid artifact projection"}
@@ -369,7 +460,7 @@ func matchBatchArtifacts(reqs []kernel.ProviderFetchRequest, artifacts []kernel.
 		if _, ok := out[i]; ok {
 			continue
 		}
-		if i < len(artifacts) && !used[i] {
+		if i < len(artifacts) && !used[i] && artifacts[i].Ref.NativeID == "" && artifacts[i].Ref.CanonicalID == "" {
 			out[i] = artifacts[i]
 			used[i] = true
 		}
@@ -377,28 +468,51 @@ func matchBatchArtifacts(reqs []kernel.ProviderFetchRequest, artifacts []kernel.
 	return out
 }
 
-func dedupFetchItems(items []kernel.FetchRequest) []kernel.FetchRequest {
-	m := map[string]kernel.FetchRequest{}
-	order := []string{}
-	for _, i := range items {
-		key := i.Ref.CanonicalID
-		if key == "" {
-			key = string(i.Ref.Kind) + "|" + i.Ref.NativeID + "|" + string(i.Ref.Source)
-		}
-		if old, ok := m[key]; ok {
-			old.Projection |= i.Projection
-			m[key] = old
-		} else {
-			m[key] = i
-			order = append(order, key)
-		}
+type preparedFetchItem struct {
+	kernel.FetchRequest
+	err *kernel.ErrorDetail
+}
+
+// 先把同一会话里的 canonical_id 和 native_id 解析为同一个对象，再合并投影。
+// 校验失败的引用单独保留，不能借用另一个引用的身份或缓存结果。
+func prepareFetchItems(req kernel.FetchBatchRequest, snapshot kernel.SessionSnapshot, reusingSession bool) []preparedFetchItem {
+	var refs sessionRefIndex
+	if reusingSession {
+		refs = indexSessionRefs(snapshot)
 	}
-	out := make([]kernel.FetchRequest, 0, len(order))
-	for _, k := range order {
-		out = append(out, m[k])
+	type fetchKey struct{ id, selection string }
+	positions := make(map[fetchKey]int, len(req.Items))
+	out := make([]preparedFetchItem, 0, len(req.Items))
+	for _, request := range req.Items {
+		item := preparedFetchItem{FetchRequest: request}
+		if item.Projection.Empty() {
+			item.err = kernel.NewError(kernel.ErrInvalidRequest, "fetch projection is required")
+		} else if err := item.Ref.Validate(); err != nil {
+			item.err = kernel.NewError(kernel.ErrInvalidRequest, err.Error())
+		} else if err := validateRefIdentity(item.Ref, req.Identity); err != nil {
+			item.err = kernel.DetailFromError(err)
+		} else if reusingSession {
+			if known, ok := refs.lookup(item.Ref); !ok {
+				item.err = kernel.NewError(kernel.ErrInvalidRequest, "fetch ref is not present in the selected session")
+			} else if err := validateRefIdentity(known, req.Identity); err != nil {
+				item.err = kernel.DetailFromError(err)
+			} else {
+				item.Ref = known
+			}
+		}
+		if item.err == nil {
+			key := fetchKey{id: objectKey(item.Ref), selection: selectionKey(item.Document)}
+			if pos, ok := positions[key]; ok {
+				out[pos].Projection |= item.Projection
+				continue
+			}
+			positions[key] = len(out)
+		}
+		out = append(out, item)
 	}
 	return out
 }
+
 func (e *Engine) providerForRef(ref kernel.ObjectRef, op kernel.Operation) (kernel.Provider, error) {
 	// A deliberately configured operation route has highest precedence.
 	if ref.Source != "" {

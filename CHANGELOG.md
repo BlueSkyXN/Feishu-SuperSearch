@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+
+- MCP 为 10 个工具提供输出 Schema，按当前后端列出各操作可用的来源。搜索、续页、Query、Research、Ask 和会话读取支持精简视图，省略 `view` 保持原响应。
+- 支持通过 `query --source messages` 按会话时间窗口或话题读取消息。`context` 表示会话归属元数据。文档支持按目录、关键词、章节或块范围读取，片段与全文缓存隔离。
+- lark-cli 后端批量读取消息、会议和相同投影的妙记，按 ID 匹配结果并保留逐项错误。转写文件仍逐项读取。
+
+### Fixed
+
+- 会议搜索传递参会人筛选条件。搜索和结构化查询报告各来源使用和忽略的条件，CLI 新增人员、发送人、群和任务状态筛选。
+- 同一会话里用不同 ID 引用同一个对象时，先合并所需字段再批量读取。自动检索遇到缺少会话信息的消息时保留正文。
+- MCP 和 HTTP 的 Research 遵守显式 `deep=false`。CLI 可用 `research --deep=false` 只看候选，Go 客户端提供 `ResearchShallow`。
+
 ## 1.1.0 - 2026-12-14
 
 ### Changed

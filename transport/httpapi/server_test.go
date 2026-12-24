@@ -295,6 +295,20 @@ func TestResearchSSEUsesErrorAsTheOnlyTerminalEvent(t *testing.T) {
 	}
 }
 
+func TestResearchSSEHonorsExplicitShallowRetrieval(t *testing.T) {
+	a := testApp(t)
+	req := loopbackRequest(http.MethodPost, "/v1/research", strings.NewReader(`{"query":"A 项目","deep":false,"sources":["docs"],"filters":{"person_ids":["ou_example"]}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	w := httptest.NewRecorder()
+	New(a).Handler().ServeHTTP(w, req)
+	stream := w.Body.String()
+	if w.Code != http.StatusOK || strings.Count(stream, "event: result") != 1 || strings.Contains(stream, "map_fetch") ||
+		!strings.Contains(stream, `"fetches_used":0`) || !strings.Contains(stream, `"ignored":["person_ids"]`) || !strings.Contains(stream, "未应用以下过滤条件") {
+		t.Fatalf("unexpected shallow SSE response: %d %s", w.Code, stream)
+	}
+}
+
 func TestExecutePlanSSEDrainsRetrievalBeforeUniqueResult(t *testing.T) {
 	a := testApp(t)
 	plan := `{"version":"retrieval-plan/v1","nodes":[{"id":"search","op":"search","request":{"query":"A 项目延期","sources":["docs"]}}],"output":["search"]}`

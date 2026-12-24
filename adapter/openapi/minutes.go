@@ -70,6 +70,11 @@ func (p *MinutesProvider) Search(ctx context.Context, request kernel.ProviderSea
 	}
 	items := findMapSlice(data, []string{"minutes", "items", "results"})
 	page := kernel.CandidatePage{RawCount: len(items), NextCursor: findString(data, []string{"page_token", "next_page_token"}), HasMore: findBool(data, []string{"has_more"}), Metadata: map[string]any{"backend": "openapi"}}
+	fields := []string{"person_ids", "after", "before"}
+	if _, ok := filter["owner_ids"]; ok {
+		fields = append(fields, "extra.owner_ids")
+	}
+	page.Filters = request.Filters.Usage(fields...)
 	if page.NextCursor != "" {
 		page.HasMore = true
 	}

@@ -42,7 +42,7 @@ func (Planner) Plan(_ context.Context, r planner.UserRequest, caps kernel.Capabi
 func selectSources(q string, caps kernel.CapabilitySnapshot) []kernel.SourceID {
 	available := map[kernel.SourceID]bool{}
 	for _, c := range caps.Providers {
-		if c.Status == kernel.StatusOK {
+		if c.Status == kernel.StatusOK || c.Operations[kernel.OpSearch].Status == kernel.StatusOK {
 			available[c.Descriptor.Source] = true
 		}
 	}

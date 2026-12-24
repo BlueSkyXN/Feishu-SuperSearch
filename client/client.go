@@ -101,6 +101,17 @@ func (c *Client) Research(ctx context.Context, r planner.UserRequest) (ResearchR
 	var out ResearchResult
 	return out, c.do(ctx, http.MethodPost, "/v1/research", r, &out)
 }
+
+// ResearchShallow 显式发送 deep=false。Research 的零值请求沿用服务端深读默认值。
+func (c *Client) ResearchShallow(ctx context.Context, r planner.UserRequest) (ResearchResult, error) {
+	var out ResearchResult
+	body := struct {
+		planner.UserRequest
+		Deep bool `json:"deep"`
+	}{UserRequest: r, Deep: false}
+	return out, c.do(ctx, http.MethodPost, "/v1/research", body, &out)
+}
+
 func (c *Client) Ask(ctx context.Context, r planner.UserRequest) (AskResult, error) {
 	var out AskResult
 	return out, c.do(ctx, http.MethodPost, "/v1/ask", r, &out)

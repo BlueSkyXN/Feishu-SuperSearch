@@ -215,7 +215,7 @@ func rootUsage(w io.Writer) {
   query                  结构化/对象内查询
   fetch                  按 ObjectRef 读取正文、上下文或摘要
   expand                 展开关联对象
-  resolve TEXT           解析人名、链接或别名
+  resolve TEXT           按姓名查找人员引用
   research QUERY         有界 Search→Fetch→Evidence 流程
   ask QUERY              基于 Evidence 的可选 AI 问答
   plan FILE              执行 retrieval-plan/v1 JSON
@@ -268,6 +268,10 @@ func cmdSearch(ctx context.Context, a *appcore.App, id kernel.Identity, format s
 	afterS := fs.String("after", "", "RFC3339/日期/14d/2w")
 	beforeS := fs.String("before", "", "RFC3339/日期")
 	docs := fs.String("doc-types", "", "docx,wiki,sheet 等")
+	people := fs.String("person-ids", "", "参会人、日程参与人或任务负责人 open_id，逗号分隔")
+	senders := fs.String("sender-ids", "", "消息发送人 open_id，逗号分隔")
+	chats := fs.String("chat-ids", "", "群 ID，逗号分隔")
+	completed := fs.Bool("completed", false, "仅任务，--completed=false 筛选未完成任务")
 	mine := fs.Bool("mine", false, "仅我的对象")
 	titleOnly := fs.Bool("only-title", false, "仅标题匹配")
 	deadline := fs.Duration("deadline", 0, "总时限（0 使用档位默认）")
@@ -277,7 +281,7 @@ func cmdSearch(ctx context.Context, a *appcore.App, id kernel.Identity, format s
 	maxBytes := fs.Int64("max-bytes", 0, "本次预算最大响应字节数")
 	sessionID := fs.String("session", "", "复用 session")
 	noQuota := fs.Bool("no-source-quota", false, "关闭来源配额")
-	if err := fs.Parse(interspersed(args, map[string]bool{"mine": true, "only-title": true, "no-source-quota": true})); err != nil {
+	if err := fs.Parse(interspersed(args, map[string]bool{"mine": true, "only-title": true, "no-source-quota": true, "completed": true})); err != nil {
 		return commandError{err: err, code: 2}
 	}
 	q := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -314,6 +318,14 @@ func cmdSearch(ctx context.Context, a *appcore.App, id kernel.Identity, format s
 	if *docs != "" {
 		req.Filters.DocTypes = strings.Split(*docs, ",")
 	}
+	req.Filters.PersonIDs = splitIDs(*people)
+	req.Filters.SenderIDs = splitIDs(*senders)
+	req.Filters.ChatIDs = splitIDs(*chats)
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "completed" {
+			req.Filters.Completed = completed
+		}
+	})
 	if *noQuota {
 		req.Strategy.SourceQuota = false
 		req.Strategy.DisableSourceQuota = true
@@ -325,6 +337,10 @@ func cmdSearch(ctx context.Context, a *appcore.App, id kernel.Identity, format s
 	}
 	return printSearchResult(w, format, snap)
 }
+func splitIDs(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+}
+
 func printSearchResult(w io.Writer, format string, s kernel.SearchSnapshot) error {
 	switch format {
 	case "pretty":
@@ -421,6 +437,14 @@ func cmdFetch(ctx context.Context, a *appcore.App, id kernel.Identity, format st
 	source := fs.String("source", "", "来源（无 session 时需要）")
 	kind := fs.String("kind", "", "对象类型")
 	projS := fs.String("projection", "content", "head,summary,structure,content,context,relations,attachments")
+	var selection kernel.DocumentSelection
+	fs.StringVar(&selection.Scope, "doc-scope", "", "局部读取范围 outline|keyword|section|range")
+	fs.StringVar(&selection.Keyword, "keyword", "", "文档内检索词，配合 --doc-scope keyword")
+	fs.StringVar(&selection.StartBlockID, "start-block-id", "", "章节锚点或范围起始块")
+	fs.StringVar(&selection.EndBlockID, "end-block-id", "", "范围结束块")
+	fs.IntVar(&selection.ContextBefore, "context-before", 0, "命中前的相邻块数")
+	fs.IntVar(&selection.ContextAfter, "context-after", 0, "命中后的相邻块数")
+	maxDepth := fs.Int("max-depth", 0, "目录层级或子树深度")
 	var ids clicore.StringList
 	fs.Var(&ids, "id", "canonical/native id，可重复")
 	if err := fs.Parse(interspersed(args, nil)); err != nil {
@@ -430,13 +454,29 @@ func cmdFetch(ctx context.Context, a *appcore.App, id kernel.Identity, format st
 	if len(ids) == 0 {
 		return fmt.Errorf("fetch requires --id or positional id")
 	}
+	var document *kernel.DocumentSelection
+	projectionSet := false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "projection":
+			projectionSet = true
+		case "max-depth":
+			selection.MaxDepth = maxDepth
+			document = &selection
+		case "doc-scope", "keyword", "start-block-id", "end-block-id", "context-before", "context-after":
+			document = &selection
+		}
+	})
+	if document != nil && document.Scope == "outline" && !projectionSet {
+		*projS = "structure"
+	}
 	proj, err := clicore.ParseProjection(*projS)
 	if err != nil {
 		return err
 	}
 	items := make([]kernel.FetchRequest, 0, len(ids))
 	for _, x := range ids {
-		items = append(items, kernel.FetchRequest{Ref: parseRef(x, *source, *kind), Projection: proj})
+		items = append(items, kernel.FetchRequest{Ref: parseRef(x, *source, *kind), Projection: proj, Document: document})
 	}
 	batch, err := a.Engine.Fetch(ctx, kernel.FetchBatchRequest{SessionID: *sid, Identity: id, Items: items})
 	if err != nil && len(batch.Items) == 0 {
@@ -571,7 +611,12 @@ func cmdResearch(ctx context.Context, a *appcore.App, id kernel.Identity, format
 		return err
 	}
 	if format == "pretty" {
-		fmt.Fprintf(w, "Planner: %s  Session: %s\nCandidates: %d  Artifacts: %d  Evidence: %d  Partial: %v\n\n%s\n", result.Planner, result.PlanResult.SessionID, len(result.CandidatePack.Candidates), len(result.ArtifactPack.Artifacts), len(result.EvidencePack.Evidence), result.PlanResult.Partial, result.Summary)
+		if !req.Deep {
+			fmt.Fprintf(w, "Planner: %s  Session: %s  Candidates: %d  Partial: %v\n", result.Planner, result.PlanResult.SessionID, len(result.CandidatePack.Candidates), result.PlanResult.Partial)
+			clicore.PrintCandidates(w, result.CandidatePack.Candidates, result.CandidatePack.Sources)
+		} else {
+			fmt.Fprintf(w, "Planner: %s  Session: %s\nCandidates: %d  Artifacts: %d  Evidence: %d  Partial: %v\n\n%s\n", result.Planner, result.PlanResult.SessionID, len(result.CandidatePack.Candidates), len(result.ArtifactPack.Artifacts), len(result.EvidencePack.Evidence), result.PlanResult.Partial, result.Summary)
+		}
 		for _, warning := range result.Warnings {
 			fmt.Fprintf(w, "Warning: %s\n", warning)
 		}
@@ -611,13 +656,17 @@ func parseResearchCommand(a *appcore.App, id kernel.Identity, name string, args 
 	fs.SetOutput(ew)
 	sources := fs.String("sources", "", "来源")
 	fetchTop := fs.Int("fetch-top", 8, "读取前 N 个候选")
+	deep := true
+	if name == "research" {
+		fs.BoolVar(&deep, "deep", true, "使用 --deep=false 仅检索候选，不补读正文")
+	}
 	limit := fs.Int("limit", 40, "候选上限")
 	deadline := fs.Duration("deadline", 15*time.Second, "总时限")
 	plannerType := fs.String("planner", "", "rules|default|command；空值使用配置")
 	plannerCommand := fs.String("planner-command", "", "外部 Planner 可执行文件")
 	plannerArgsJSON := fs.String("planner-args-json", "", "外部 Planner 参数 JSON 数组")
 	plannerTimeout := fs.Duration("planner-timeout", 0, "外部 Planner 超时")
-	if err := fs.Parse(interspersed(args, nil)); err != nil {
+	if err := fs.Parse(interspersed(args, map[string]bool{"deep": true})); err != nil {
 		return planner.UserRequest{}, nil, err
 	}
 	q := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -647,7 +696,7 @@ func parseResearchCommand(a *appcore.App, id kernel.Identity, name string, args 
 			return planner.UserRequest{}, nil, err
 		}
 	}
-	req := planner.UserRequest{Query: q, Sources: clicore.ParseSources(*sources), Identity: id, Limit: *limit, Deep: true, FetchTopK: *fetchTop, Budget: kernel.SearchBudget{DeadlineMS: int(deadline.Milliseconds())}}
+	req := planner.UserRequest{Query: q, Sources: clicore.ParseSources(*sources), Identity: id, Limit: *limit, Deep: deep, FetchTopK: *fetchTop, Budget: kernel.SearchBudget{DeadlineMS: int(deadline.Milliseconds())}}
 	return req, selectedPlanner, nil
 }
 

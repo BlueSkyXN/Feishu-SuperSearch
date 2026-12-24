@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/internal/messagectx"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
 
@@ -71,6 +72,7 @@ func (p *MessagesProvider) Search(ctx context.Context, request kernel.ProviderSe
 		details[findString(message, []string{"message_id", "id"})] = message
 	}
 	page := kernel.CandidatePage{RawCount: len(ids), NextCursor: findString(data, []string{"page_token", "next_page_token"}), HasMore: findBool(data, []string{"has_more"}), Metadata: map[string]any{"backend": "openapi"}}
+	page.Filters = request.Filters.Usage("after", "before", "chat_ids", "sender_ids")
 	if enrichmentErr := messageBatchError(ids, failures, "partial_enrichment"); enrichmentErr != nil {
 		page.Metadata["enrichment_error"] = kernel.DetailFromError(enrichmentErr)
 	}
@@ -114,13 +116,13 @@ func (p *MessagesProvider) Fetch(ctx context.Context, requests []kernel.Provider
 			artifact.Chunks = append(artifact.Chunks, kernel.ContentChunk{ID: id, Kind: "message", Text: content, Start: 0, End: len([]rune(content)), Timestamp: findTime(message, []string{"create_time", "update_time"})})
 			artifact.Projection |= projection & kernel.ProjectionContent
 		}
-		if chatID := findString(message, []string{"chat_id"}); chatID != "" && projection.Any(kernel.ProjectionContext|kernel.ProjectionRelations) {
+		if chatID, _ := message["chat_id"].(string); strings.TrimSpace(chatID) != "" && projection.Any(kernel.ProjectionContext|kernel.ProjectionRelations) {
 			chatRef := kernel.ObjectRef{Platform: "feishu", ScopeKey: request.Ref.ScopeKey, Kind: kernel.KindChat, NativeID: chatID, CanonicalID: kernel.BuildCanonicalID(request.Ref.ScopeKey, kernel.KindChat, chatID), ProviderID: "openapi.messages", Source: kernel.SourceChats}
 			artifact.Relations = append(artifact.Relations, kernel.Relation{From: request.Ref, Type: "message.in_chat", To: chatRef, Confidence: 1, Provenance: artifact.Provenance})
-			if projection.Has(kernel.ProjectionContext) {
-				artifact.Metadata["context"] = messageContext(message)
-				artifact.Projection |= kernel.ProjectionContext
-			}
+		}
+		if info := messagectx.Metadata(message); info != nil {
+			artifact.Metadata["context"] = info
+			artifact.Projection |= kernel.ProjectionContext
 		}
 		if projection.Any(kernel.ProjectionRelations) {
 			for _, target := range messageDocumentRefs(content, request.Ref.ScopeKey) {
@@ -150,16 +152,6 @@ func messageDocumentRefs(content, scope string) []kernel.ObjectRef {
 		refs = append(refs, kernel.ObjectRef{Platform: "feishu", ScopeKey: scope, Kind: kernel.KindDocument, NativeID: match[1], CanonicalID: kernel.BuildCanonicalID(scope, kernel.KindDocument, match[1]), Source: kernel.SourceDocs, URL: match[0]})
 	}
 	return refs
-}
-
-func messageContext(message map[string]any) map[string]any {
-	context := map[string]any{}
-	for _, key := range []string{"chat_id", "chat_name", "chat_type", "thread_id", "root_id", "parent_id"} {
-		if value, ok := message[key]; ok {
-			context[key] = value
-		}
-	}
-	return context
 }
 
 func (p *MessagesProvider) Expand(ctx context.Context, request kernel.ProviderExpandRequest) ([]kernel.Relation, error) {
@@ -276,7 +268,7 @@ func messageCandidate(scope, id string, message map[string]any, rank int) kernel
 	text := messageText(message)
 	sender := findMap(message, []string{"sender"})
 	senderName := findString(sender, []string{"name", "sender_name", "id"})
-	chatID := findString(message, []string{"chat_id"})
+	container := messagectx.Container(message)
 	title := senderName
 	if title == "" {
 		title = "飞书消息"
@@ -285,13 +277,11 @@ func messageCandidate(scope, id string, message map[string]any, rank int) kernel
 	if text != "" {
 		projection |= kernel.ProjectionSnippet | kernel.ProjectionContent
 	}
-	if chatID != "" {
+	if container != nil {
 		projection |= kernel.ProjectionContext
 	}
 	candidate := kernel.Candidate{Ref: ref, Source: kernel.SourceMessages, Kind: kernel.KindMessage, Title: title, Snippet: cleanText(text), Timestamp: findTime(message, []string{"create_time", "update_time"}), NativeRank: rank, Projection: projection, AvailableProjection: kernel.ProjectionContent | kernel.ProjectionContext | kernel.ProjectionRelations, DiscoveredBy: []kernel.Discovery{{ProviderID: "openapi.messages", Source: kernel.SourceMessages, Rank: rank}}, Provenance: kernel.Provenance{ProviderID: "openapi.messages", Backend: "openapi", Operation: "search", RetrievedAt: time.Now().UTC(), SourceRank: rank, RawRef: message}}
-	if chatID != "" {
-		candidate.Container = &kernel.Container{Kind: kernel.KindChat, ID: chatID, Title: findString(message, []string{"chat_name"})}
-	}
+	candidate.Container = container
 	if senderName != "" {
 		candidate.Actors = []kernel.Actor{{ID: findString(sender, []string{"id", "sender_id", "open_id"}), Name: senderName}}
 	}

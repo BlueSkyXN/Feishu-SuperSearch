@@ -14,24 +14,28 @@ type SearchLimits struct {
 }
 
 type BatchLimits struct {
-	MaxFetchItems int `json:"max_fetch_items,omitempty"`
+	MaxFetchItems        int           `json:"max_fetch_items,omitempty"`
+	SameProjection       bool          `json:"same_projection,omitempty"`
+	SingleItemProjection ProjectionSet `json:"single_item_projection,omitempty"`
 }
 
 type ProviderDescriptor struct {
-	ID                  ProviderID     `json:"id"`
-	Source              SourceID       `json:"source"`
-	ObjectKinds         []ObjectKind   `json:"object_kinds"`
-	Operations          OperationSet   `json:"operations"`
-	RequiredIdentity    []IdentityMode `json:"required_identity,omitempty"`
-	RequiredScopes      []string       `json:"required_scopes,omitempty"`
-	SearchLimits        SearchLimits   `json:"search_limits,omitempty"`
-	BatchLimits         BatchLimits    `json:"batch_limits,omitempty"`
-	ReturnedProjection  ProjectionSet  `json:"returned_projection"`
-	FetchableProjection ProjectionSet  `json:"fetchable_projection"`
-	SupportsPagination  bool           `json:"supports_pagination"`
-	SupportsStreaming   bool           `json:"supports_streaming"`
-	Backend             string         `json:"backend"`
-	Version             string         `json:"version,omitempty"`
+	ID                        ProviderID     `json:"id"`
+	Source                    SourceID       `json:"source"`
+	ObjectKinds               []ObjectKind   `json:"object_kinds"`
+	Operations                OperationSet   `json:"operations"`
+	RequiredIdentity          []IdentityMode `json:"required_identity,omitempty"`
+	RequiredScopes            []string       `json:"required_scopes,omitempty"`
+	SearchLimits              SearchLimits   `json:"search_limits,omitempty"`
+	BatchLimits               BatchLimits    `json:"batch_limits,omitempty"`
+	ReturnedProjection        ProjectionSet  `json:"returned_projection"`
+	FetchableProjection       ProjectionSet  `json:"fetchable_projection"`
+	SupportsPagination        bool           `json:"supports_pagination"`
+	SupportsDocumentSelection bool           `json:"supports_document_selection,omitempty"`
+	SupportsSkippingReactions bool           `json:"supports_skipping_reactions,omitempty"`
+	SupportsStreaming         bool           `json:"supports_streaming"`
+	Backend                   string         `json:"backend"`
+	Version                   string         `json:"version,omitempty"`
 }
 
 type Provider interface {
@@ -48,6 +52,7 @@ type ProviderSearchRequest struct {
 }
 
 type CandidatePage struct {
+	Filters    *FilterUsage   `json:"filters,omitempty"`
 	Candidates []Candidate    `json:"candidates"`
 	NextCursor string         `json:"next_cursor,omitempty"`
 	HasMore    bool           `json:"has_more"`
@@ -66,10 +71,11 @@ type ProviderQueryRequest struct {
 }
 
 type ProviderFetchRequest struct {
-	Ref        ObjectRef     `json:"ref"`
-	Projection ProjectionSet `json:"projection"`
-	Identity   Identity      `json:"identity"`
-	SessionID  string        `json:"session_id,omitempty"`
+	Ref        ObjectRef          `json:"ref"`
+	Document   *DocumentSelection `json:"document,omitempty"`
+	Projection ProjectionSet      `json:"projection"`
+	Identity   Identity           `json:"identity"`
+	SessionID  string             `json:"session_id,omitempty"`
 }
 
 type ProviderExpandRequest struct {

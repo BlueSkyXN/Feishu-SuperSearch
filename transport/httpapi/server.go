@@ -325,7 +325,7 @@ func (s *Server) streamPlan(w http.ResponseWriter, r *http.Request, events <-cha
 }
 
 func (s *Server) runResearch(w http.ResponseWriter, r *http.Request) {
-	var req planner.UserRequest
+	req := planner.UserRequest{Deep: true}
 	if !s.decode(w, r, &req) {
 		return
 	}
@@ -335,9 +335,6 @@ func (s *Server) runResearch(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Query) == "" {
 		writeError(w, &kernel.ErrorDetail{Type: kernel.ErrInvalidRequest, Message: "query is required"})
 		return
-	}
-	if !req.Deep {
-		req.Deep = true
 	}
 	service := research.Service{Kernel: s.App.Engine, Planner: s.App.Planner, Reranker: s.App.Reranker}
 	if acceptsEventStream(r) {

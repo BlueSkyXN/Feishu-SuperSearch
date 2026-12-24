@@ -320,6 +320,7 @@ func (e *Engine) searchOne(ctx context.Context, rec *session.Record, req kernel.
 		page.NextCursor = ""
 	}
 	result.page = page
+	result.run.Filters = page.Filters
 	result.err = err
 	result.run.HitCount = len(page.Candidates)
 	result.run.ElapsedMS = time.Since(started).Milliseconds()
@@ -425,6 +426,9 @@ func mergeRuns(m map[kernel.SourceID]kernel.SourceRun, results []sourcePageResul
 		old := m[r.source]
 		earlierHits := old.HitCount
 		old.ProviderID = r.run.ProviderID
+		if r.run.Filters != nil {
+			old.Filters = r.run.Filters
+		}
 		old.Source = r.source
 		old.Pages += r.run.Pages
 		old.HitCount += r.run.HitCount

@@ -30,10 +30,10 @@ MCP 使用 stdio：
 |---|---|
 | `feishu_search` | 多来源搜索，返回 Candidate、来源状态、Cursor 和 Session |
 | `feishu_continue` | 继续已有 Session 的来源分页 |
-| `feishu_query` | 任务、Base、Sheets 等结构化或对象内查询 |
+| `feishu_query` | 查询任务、Base、Sheets，或读取指定会话和话题的消息 |
 | `feishu_fetch` | 读取正文、上下文、原生摘要、结构、关系或附件 |
 | `feishu_expand` | 沿受支持关系发现关联对象，最大深度 2 |
-| `feishu_resolve` | 将名称、URL 或别名解析成 ObjectRef |
+| `feishu_resolve` | 内置后端按姓名等关键词查找人员，返回匹配的 ObjectRef |
 | `feishu_research` | 有界 Search→Fetch→Evidence 流程 |
 | `feishu_ask` | 基于 Evidence Pack 的可选 AI 问答；返回 claims/citations |
 | `feishu_get_session` | 读取完整 Session |
@@ -42,6 +42,26 @@ MCP 使用 stdio：
 所有工具都声明为只读语义；具体飞书 OpenAPI 的 risk 标记仍由上游身份和接口决定。
 
 当前共 10 个工具。`feishu_research` 保持确定性语义；`feishu_ask` 不会在 AI 未启用时伪装成功，而会返回 `isError=true` 和 `unsupported` 结构化错误。
+
+每个工具都声明了输入和输出 Schema。实际来源取决于当前后端和启用的操作。`feishu_capabilities` 可以查看来源、批量限制、支持的 Projection 和局部文档读取能力。`probe=true` 检查版本和命令兼容性，当前账号能否访问指定对象仍需以实际结果为准。
+
+### 选择返回内容
+
+`feishu_search`、`feishu_continue`、`feishu_query`、`feishu_get_session`、`feishu_research` 和 `feishu_ask` 支持 `view`。省略该参数保留已有响应结构。
+
+| 参数 | 适用场景 | 返回内容 |
+|---|---|---|
+| `compact` | 日常检索 | 搜索和查询返回精简候选。会话返回已读对象索引，省略正文和事件。Research 返回证据、摘要、会话 ID、来源状态和告警，无证据时附精简候选。Ask 同时保留回答和引用 |
+| `full` | 复核原文 | Research 和 Ask 返回候选包、已读对象包和证据包，省略计划和事件。其他工具沿用完整响应 |
+| `debug` | 诊断 | 原始完整响应，Research 和 Ask 含执行计划、预算和事件 |
+
+`view` 只改变输出。要减少读取次数，给 `feishu_research` 传 `"deep":false` 可只找候选，或者用 `fetch_top_k` 限制补读数量。省略 `deep` 时默认深读。`feishu_ask` 始终深读。
+
+```json
+{"query":"项目评审","sources":["meetings","minutes"],"filters":{"person_ids":["ou_example"]},"deep":false,"view":"compact"}
+```
+
+检查每个来源的 `filters.applied` 和 `filters.ignored`。被忽略的条件没有参与该来源的检索。未提供报告的来源需要单独核实。例如会议中的 `person_ids` 指参会人，查消息发送人要用 `sender_ids`。
 
 ## 3. 推荐 Agent 调用顺序
 
@@ -115,11 +135,35 @@ Session 可以避免重复 Fetch，并保留 Cursor、Artifact 和来源状态�
 | `summary` | Provider 原生摘要，如妙记摘要 |
 | `structure` | 文档目录、妙记章节、线程结构 |
 | `content` | 正文或相关内容块 |
-| `context` | 消息前后文、邮件线程等 |
+| `context` | 会话、话题、父消息或邮箱等归属元数据 |
 | `relations` | 关联对象 |
 | `attachments` | 附件信息 |
 
 Agent 应只请求解决当前问题所需的 Projection。
+
+### 查阅真实消息历史
+
+通过 `feishu_query` 指定 `source=messages`。`chat` 使用 `oc_` ID，支持 RFC3339 格式的 `after` 和 `before`。话题回复使用 `message` 与 `om_` ID，或 `thread` 与 `omt_` ID。`order` 可选 `asc` 或 `desc`。每页最多 50 条。下一页在相同 Query 中传入返回的 `continuation.cursor`。
+
+```json
+{"source":"messages","container":{"kind":"chat","native_id":"oc_example"},"filter":{"after":"2026-07-20T10:00:00+08:00","before":"2026-07-20T10:10:00+08:00","order":"asc"},"limit":10,"view":"compact"}
+```
+
+### 只读文档的相关部分
+
+在同一会话中，`feishu_fetch` 可以只传 `ref.canonical_id`。先看目录或关键词，再用返回的块 ID 查看指定章节。局部读取返回带范围标记的 XML 片段。即使已缓存全文，也只返回指定范围。
+
+```json
+{
+  "session_id":"rs_example",
+  "items":[
+    {"ref":{"canonical_id":"feishu:scope:document:doc_example"},"projection":["structure"],"document":{"scope":"outline","max_depth":3}},
+    {"ref":{"canonical_id":"feishu:scope:document:doc_example"},"projection":["content"],"document":{"scope":"keyword","keyword":"延期|上线","context_after":1}}
+  ]
+}
+```
+
+`section` 需要 `start_block_id`，`range` 至少需要起点或终点之一。省略 `document` 时使用常规读取和缓存。
 
 ## 7. 宿主配置示例
 

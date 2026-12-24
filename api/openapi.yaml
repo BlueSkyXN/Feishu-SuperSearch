@@ -240,7 +240,7 @@ components:
       enum: [docs, messages, chats, people, minutes, meetings, calendar, tasks, mail, base, sheets]
     ObjectKind:
       type: string
-      enum: [unknown, document, message, chat, person, minute, meeting, event, task, tasklist, mail, base, base_table, record, sheet, cell, attachment]
+      enum: [unknown, document, message, chat, thread, person, minute, meeting, event, task, tasklist, mail, base, base_table, record, sheet, cell, attachment]
     Projection:
       type: string
       enum: [head, snippet, summary, structure, content, context, relations, attachments]
@@ -357,6 +357,7 @@ components:
         identity: {$ref: '#/components/schemas/Identity'}
     QueryRequest:
       type: object
+      description: For messages, provide a chat (oc_), message (om_) or thread (omt_) container. Only chat history accepts after and before. Use cursor from the previous query.
       required: [source]
       properties:
         source: {$ref: '#/components/schemas/SourceID'}
@@ -368,12 +369,36 @@ components:
         identity: {$ref: '#/components/schemas/Identity'}
         session_id: {type: string}
         budget: {$ref: '#/components/schemas/SearchBudget'}
+    DocumentSelection:
+      type: object
+      additionalProperties: false
+      required: [scope]
+      description: Request a DocxXML fragment. Use structure alone for an outline and content for other scopes. Scoped results are separate from cached full documents.
+      properties:
+        scope: {type: string, enum: [outline, keyword, section, range]}
+        keyword: {type: string, minLength: 1}
+        start_block_id: {type: string, minLength: 1}
+        end_block_id: {type: string, minLength: 1}
+        context_before: {type: integer, minimum: 0}
+        context_after: {type: integer, minimum: 0}
+        max_depth: {type: integer, minimum: 0}
+      oneOf:
+        - properties: {scope: {const: outline}}
+        - properties: {scope: {const: keyword}}
+          required: [keyword]
+        - properties: {scope: {const: section}}
+          required: [start_block_id]
+        - properties: {scope: {const: range}}
+          anyOf:
+            - required: [start_block_id]
+            - required: [end_block_id]
     FetchRequest:
       type: object
       required: [ref, projection]
       properties:
         ref: {$ref: '#/components/schemas/ObjectRef'}
         projection: {$ref: '#/components/schemas/ProjectionSet'}
+        document: {$ref: '#/components/schemas/DocumentSelection'}
     FetchBatchRequest:
       type: object
       required: [items]
@@ -411,7 +436,7 @@ components:
         identity: {$ref: '#/components/schemas/Identity'}
         filters: {$ref: '#/components/schemas/SearchFilters'}
         limit: {type: integer, minimum: 1, default: 40}
-        deep: {type: boolean, default: true}
+        deep: {type: boolean, default: true, description: Set false to return candidates without fetching documents or extracting new evidence. Ask always performs deep retrieval.}
         fetch_top_k: {type: integer, minimum: 1, maximum: 20, default: 8}
         budget: {$ref: '#/components/schemas/SearchBudget'}
     AskRequest:
@@ -536,10 +561,17 @@ components:
         provider_id: {type: string}
         source: {$ref: '#/components/schemas/SourceID'}
         details: {type: object, additionalProperties: true}
+    FilterUsage:
+      type: object
+      description: Names of conditions used or ignored by this provider. An absent report conveys no information about filter coverage.
+      properties:
+        applied: {type: array, items: {type: string}}
+        ignored: {type: array, items: {type: string}}
     SourceRun:
       type: object
       required: [source, status, pages, hit_count, elapsed_ms]
       properties:
+        filters: {$ref: '#/components/schemas/FilterUsage'}
         provider_id: {type: string}
         source: {$ref: '#/components/schemas/SourceID'}
         status: {type: string, enum: [ok, partial, empty, unavailable, missing_scope, failed, deadline_exceeded, budget_exhausted]}
@@ -593,6 +625,7 @@ components:
       required: [ref, projection, provenance]
       properties:
         ref: {$ref: '#/components/schemas/ObjectRef'}
+        document: {$ref: '#/components/schemas/DocumentSelection'}
         projection: {$ref: '#/components/schemas/ProjectionSet'}
         metadata: {type: object, additionalProperties: true}
         chunks: {type: array, items: {$ref: '#/components/schemas/ContentChunk'}}
@@ -646,7 +679,14 @@ components:
         returned_projection: {$ref: '#/components/schemas/ProjectionSet'}
         fetchable_projection: {$ref: '#/components/schemas/ProjectionSet'}
         search_limits: {type: object}
-        batch_limits: {type: object}
+        batch_limits:
+          type: object
+          properties:
+            max_fetch_items: {type: integer}
+            same_projection: {type: boolean}
+            single_item_projection: {$ref: '#/components/schemas/ProjectionSet'}
+        supports_document_selection: {type: boolean}
+        supports_skipping_reactions: {type: boolean}
         supports_pagination: {type: boolean}
         supports_streaming: {type: boolean}
         backend: {type: string}

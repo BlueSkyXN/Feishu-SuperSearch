@@ -21,7 +21,7 @@ sfs --backend mock serve --listen 127.0.0.1:3765
 | `POST` | `/v1/query` | 结构化/对象内查询 |
 | `POST` | `/v1/fetch` | 物化指定 Projection |
 | `POST` | `/v1/expand` | 展开关系 |
-| `POST` | `/v1/resolve` | 解析名称或链接 |
+| `POST` | `/v1/resolve` | 内置后端按姓名查找人员引用 |
 | `POST` | `/v1/plans:execute` | 执行 RetrievalPlan；支持 SSE |
 | `POST` | `/v1/research` | Search→Fetch→Evidence；支持 SSE |
 | `POST` | `/v1/ask` | Research→Evidence-grounded Answer；AI 可选；支持 SSE |
@@ -81,6 +81,8 @@ curl -sS http://127.0.0.1:3765/v1/search \
 
 `partial=true` 表示至少一个来源失败、超时或预算不足，但已有结果仍然有效。
 
+`sources[].filters.applied` 和 `sources[].filters.ignored` 分别表示该来源使用和忽略的条件名。例如传入 `person_ids` 时，会议和妙记按参会人查，日程按参与人查，任务按负责人查。群消息请传 `sender_ids`。即使来源查询成功，也需检查 `ignored`。未报告时不应推断所有条件已生效。
+
 ## 4. Continue
 
 ```bash
@@ -131,6 +133,17 @@ curl -sS http://127.0.0.1:3765/v1/query \
 }
 ```
 
+消息历史通过 `lark-cli` 查询。指定 `chat` 和群 ID 可用带时区的 `after`、`before` 限定时间，指定 `message` 和消息 ID（`om_`）或 `thread` 和话题 ID（`omt_`）则读取话题回复。每次最多 50 条。继续时把返回的 `continuation.cursor` 填入原查询的 `cursor`。
+
+```json
+{
+  "source":"messages",
+  "container":{"kind":"chat","native_id":"oc_example"},
+  "filter":{"after":"2026-07-20T10:00:00+08:00","before":"2026-07-20T10:10:00+08:00","order":"asc"},
+  "limit":10
+}
+```
+
 ## 6. Fetch
 
 ```bash
@@ -149,6 +162,21 @@ curl -sS http://127.0.0.1:3765/v1/fetch \
 ```
 
 Artifact 只声明实际已经物化的 Projection。单项失败可能与成功项同时存在。
+
+消息的 `context` 是所属群、话题或父消息等元数据。看实际聊天记录请调用上面的 Query。
+
+文档可通过每项的 `document` 对象限定范围。`outline` 只用 `structure`，`keyword`、`section`、`range` 用 `content` 并可附加 `structure`。`section` 需要 `start_block_id`，`range` 至少需要 `start_block_id`、`end_block_id` 之一。范围不同的请求分别读取，片段在 `artifact.chunks` 中返回，`artifact.document` 保留选择条件。全文和片段互不替代。
+
+```json
+{
+  "session_id":"rs_example",
+  "items":[{
+    "ref":{"canonical_id":"feishu:scope:document:doc_example"},
+    "projection":["content"],
+    "document":{"scope":"keyword","keyword":"上线|延期","context_before":1,"context_after":1}
+  }]
+}
+```
 
 带 `session_id` 时，每个 ObjectRef 必须已经由该 Session 的 Candidate、Artifact 或 Relation 发现；服务端不会把客户端提供的任意 ID 当作已授权的 Session 对象。
 
@@ -235,6 +263,8 @@ curl -sS http://127.0.0.1:3765/v1/research \
 ```
 
 返回 PlanResult、Candidate Pack、Artifact Pack、Evidence Pack 和确定性 Summary。Evidence 包含稳定 `id`、`claim_type`、`source_ref`、`projection`、`source_span`、原文引用、时间和 URL。
+
+`deep` 默认为 `true`。显式传 `false` 时只检索候选，不执行 `map_fetch`，也不从历史正文提取证据。JSON 与 SSE 遵循同一规则。Go 客户端用 `ResearchShallow` 显式请求浅检索，`Research` 的零值请求保留默认深读行为。`/v1/ask` 始终深读。
 
 Web 使用 POST `fetch` 和 `ReadableStream` 消费 SSE，不使用无法携带请求体的 `EventSource`：
 

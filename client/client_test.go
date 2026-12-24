@@ -71,6 +71,29 @@ func TestClientAsk(t *testing.T) {
 	}
 }
 
+func TestResearchDepthAcrossClientAndServer(t *testing.T) {
+	cfg := appcore.DefaultConfig()
+	cfg.Backend, cfg.Storage.Type = "mock", "memory"
+	a, err := appcore.Build(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	srv := httptest.NewServer(httpapi.New(a).Handler())
+	defer srv.Close()
+	c := New(srv.URL)
+	r := planner.UserRequest{Query: "A 项目", Sources: []kernel.SourceID{kernel.SourceDocs}}
+	deep, err := c.Research(t.Context(), r)
+	if err != nil || len(deep.EvidencePack.Evidence) == 0 {
+		t.Fatalf("default research: %v, evidence=%d", err, len(deep.EvidencePack.Evidence))
+	}
+	r.Deep = true
+	shallow, err := c.ResearchShallow(t.Context(), r)
+	if err != nil || len(shallow.CandidatePack.Candidates) == 0 || len(shallow.ArtifactPack.Artifacts) != 0 || len(shallow.EvidencePack.Evidence) != 0 || shallow.PlanResult.Budget.FetchesUsed != 0 || len(shallow.Plan.Nodes) != 1 {
+		t.Fatalf("shallow result: %+v err=%v", shallow, err)
+	}
+}
+
 func TestTypedClientMethodsUseExpectedRoutes(t *testing.T) {
 	responses := map[string]string{
 		"POST /v1/search/continue":             `{"session_id":"continued"}`,

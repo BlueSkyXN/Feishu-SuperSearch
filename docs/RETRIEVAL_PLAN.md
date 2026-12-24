@@ -126,6 +126,8 @@ Schema：[`api/retrieval-plan.schema.json`](../api/retrieval-plan.schema.json)�
 
 ### `fetch`
 
+每个 `items[]` 可带 `document` 限定文档范围，参数与 [HTTP Fetch](HTTP_API.md#6-fetch) 一致。局部读取结果只属于本次请求。自动生成的 Research 计划仍受操作白名单限制，`deep=false` 时禁止 `map_fetch`。
+
 ```json
 {
   "id": "fetch_one",

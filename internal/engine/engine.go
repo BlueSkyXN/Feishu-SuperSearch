@@ -54,6 +54,13 @@ func New(registry *provider.Registry, store session.Store, cfg Config) *Engine {
 		if err == nil {
 			for _, capability := range snapshot.Providers {
 				engine.capCache[capability.Descriptor.ID] = capability
+				if p, ok := registry.ByID(capability.Descriptor.ID); ok {
+					if restorer, ok := p.(interface {
+						RestoreCapability(kernel.ProviderCapability)
+					}); ok {
+						restorer.RestoreCapability(capability)
+					}
+				}
 				if capability.Error != nil && (capability.Error.Type == kernel.ErrUnsupported || capability.Error.Type == kernel.ErrVersionIncompatible) {
 					_ = registry.SetUnavailable(capability.Descriptor.ID, capability.Error)
 				}

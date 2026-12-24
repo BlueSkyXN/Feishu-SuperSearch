@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/BlueSkyXN/Feishu-SuperSearch/ai"
 	budgetctl "github.com/BlueSkyXN/Feishu-SuperSearch/internal/budget"
@@ -196,6 +197,11 @@ func (s Service) RunWithObserver(ctx context.Context, req Request, observer Obse
 		planResult.Budget = account.Snapshot()
 	}
 	cp := synthesis.CandidatePack{Query: req.Query, SessionID: planResult.SessionID, Candidates: candidates, Sources: sourceRuns}
+	for _, run := range sourceRuns {
+		if run.Filters != nil && len(run.Filters.Ignored) > 0 {
+			warnings = append(warnings, fmt.Sprintf("%s 未应用以下过滤条件：%s", run.Source, strings.Join(run.Filters.Ignored, ", ")))
+		}
+	}
 	ap := synthesis.ArtifactPack{SessionID: planResult.SessionID, Artifacts: artifacts, Relations: relations}
 	emit(progressEvent(PhaseEvidence, "正在提取可追溯证据"))
 	ep := synthesis.ExtractEvidence(req.Query, ap)
@@ -206,6 +212,9 @@ func (s Service) RunWithObserver(ctx context.Context, req Request, observer Obse
 		}
 	}
 	result := Result{Planner: plannerName, Plan: plan, PlanResult: planResult, CandidatePack: cp, ArtifactPack: ap, EvidencePack: ep, Summary: synthesis.Summarize(ep), Events: events, Warnings: warnings}
+	if !req.Deep {
+		result.Summary = fmt.Sprintf("检索到 %d 个候选，未请求补读正文。", len(candidates))
+	}
 	emit(progressEvent(PhaseResearchComplete, "证据包已生成"))
 	return result, nil
 }
@@ -402,14 +411,16 @@ func normalizedResearchFetchTopK(request planner.UserRequest, budget kernel.Sear
 }
 
 func researchProjectionByKind() map[kernel.ObjectKind]kernel.ProjectionSet {
+	// 自动补读以正文为证据。会话元数据由适配器在实际存在时附上，
+	// 不能因为一条消息缺少 chat_id 而丢弃可用的正文。
 	return map[kernel.ObjectKind]kernel.ProjectionSet{
 		kernel.KindDocument: kernel.ProjectionStructure | kernel.ProjectionContent,
-		kernel.KindMessage:  kernel.ProjectionContent | kernel.ProjectionContext | kernel.ProjectionRelations,
+		kernel.KindMessage:  kernel.ProjectionContent | kernel.ProjectionRelations,
 		kernel.KindMinute:   kernel.ProjectionSummary | kernel.ProjectionStructure | kernel.ProjectionContent | kernel.ProjectionRelations,
 		kernel.KindMeeting:  kernel.ProjectionContent | kernel.ProjectionRelations,
 		kernel.KindTask:     kernel.ProjectionContent | kernel.ProjectionRelations,
 		kernel.KindEvent:    kernel.ProjectionContent | kernel.ProjectionRelations,
-		kernel.KindMail:     kernel.ProjectionContent | kernel.ProjectionContext,
+		kernel.KindMail:     kernel.ProjectionContent,
 	}
 }
 
@@ -555,6 +566,9 @@ func (s Service) fetchReranked(ctx context.Context, req Request, sessionID strin
 
 func preferredProjection(candidate kernel.Candidate) kernel.ProjectionSet {
 	preferred := researchProjectionByKind()[candidate.Kind]
+	if (candidate.Kind == kernel.KindMessage || candidate.Kind == kernel.KindMail) && !candidate.AvailableProjection.Has(kernel.ProjectionContent) {
+		preferred |= kernel.ProjectionContext
+	}
 	projection := preferred & candidate.AvailableProjection
 	if projection == 0 {
 		projection = candidate.AvailableProjection

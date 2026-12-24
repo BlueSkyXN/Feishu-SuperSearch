@@ -6,12 +6,44 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/research"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/session"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
+
+func TestCLIResearchShallowAndFilterCoverage(t *testing.T) {
+	t.Setenv("SFS_STORAGE_TYPE", "memory")
+	exec := func(args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if err := run(t.Context(), append([]string{"--backend", "mock"}, args...), &stdout, &stderr); err != nil {
+			t.Fatalf("%v: %v %s", args, err, stderr.String())
+		}
+		return stdout.String()
+	}
+	var r research.Result
+	if err := json.Unmarshal([]byte(exec("--output", "json", "research", "A 项目", "--deep=false")), &r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.CandidatePack.Candidates) == 0 || len(r.ArtifactPack.Artifacts) != 0 || r.PlanResult.Budget.FetchesUsed != 0 {
+		t.Fatalf("unexpected shallow result: %+v", r)
+	}
+	if text := exec("research", "A 项目", "--deep=false", "--sources", "docs"); !strings.Contains(text, "A 项目上线计划") {
+		t.Fatalf("missing candidates: %s", text)
+	}
+	var s kernel.SearchSnapshot
+	if err := json.Unmarshal([]byte(exec("--output", "json", "search", "A 项目", "--sources", "docs", "--person-ids", "ou_a,ou_b", "--sender-ids", "ou_b", "--chat-ids", "oc_test", "--completed=false")), &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Sources) != 1 || s.Sources[0].Filters == nil || !slices.Equal(s.Sources[0].Filters.Ignored, []string{"chat_ids", "completed", "person_ids", "sender_ids"}) {
+		t.Fatalf("filter coverage: %+v", s.Sources)
+	}
+}
 
 func TestIsLoopbackListen(t *testing.T) {
 	tests := []struct {

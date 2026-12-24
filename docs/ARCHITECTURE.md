@@ -156,10 +156,10 @@ Canonicalize refs
 singleflight key 包含：
 
 ```text
-provider ID + provider version + identity scope + canonical object + projection
+provider ID + provider version + identity scope + canonical object + projection + document selection
 ```
 
-因此不会把不同 Provider 或不同身份范围的结果误合并。
+不同文档片段独立读取，不从全文缓存取值，也不覆盖全文。相同对象、投影和范围的并发请求仍可共享一次在途调用。按 `same_projection` 将读取开关相同的请求分组，命中 `single_item_projection` 的对象单独执行。
 
 ## 8. Expand
 
@@ -274,6 +274,8 @@ Fetch/Expand/Session
 Synthesis 将候选和 Artifact 转成带稳定 ID 与 source span 的 Evidence Pack。正文 chunk 按空行与 Markdown 标题切成不超过 600 字的段落，每个 chunk 保留与查询词重合最多的 4 段，`quote` 是段落原文，`source_span` 是它在 chunk 中的字符偏移；正文证据合计不超过 512 KiB。原生摘要与待办各成一条证据。`research` 到此为止并产生确定性 digest。
 
 Research 的候选、Artifact、关系和证据取自本次计划输出及本次重排补读。复用 Session 后，零命中保持为空；本次明确选中的缓存 Artifact 可正常返回，浅检索不自动读取历史缓存正文。
+
+消息和邮件的自动补读以可引用的正文为主。可用时同时附上会话元数据，缺少群 ID 不影响正文成为证据。若要检查实际回复或相邻讨论，通过 `query` 显式选择会话、时间范围或话题。
 
 Rules Planner 只清理明确的礼貌/操作前缀，保留业务词和时间限定词；改写结果通过 `source_queries` 传给 Provider，原始问题继续用于融合与证据。AI Planner 通过可选 `PlanWithPolicy` 接收 Research 的操作子集和调用者约束，在首次生成、一次修复及 Rules 回退时执行相同校验；原 `Planner.Plan` 接口保持可用。
 
