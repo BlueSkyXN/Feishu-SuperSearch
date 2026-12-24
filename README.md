@@ -17,6 +17,17 @@ SuperFeishuSearch 是一个面向飞书对象的、确定性的联邦检索程�
 
 Planner、LLM、SKILL、MCP 与 Web 位于内核外层。内核本身不依赖 LLM，所以可单独运行、测试、录制和回放。
 
+### 和飞书 CLI 怎么配合
+
+已知对象、只需执行一次飞书操作时，可以直接用官方 `lark-cli`。要从多个来源找证据，例如从评审会找到妙记中的决议，再核对群里提到的计划文档，可以用 `sfs` 统一搜索、排序和补读。`--backend larkcli` 会调用本机的 `lark-cli`，沿用所选身份和权限。`sfs` 负责检索会话、预算和引用。也可以用 `mock` 离线体验，或单独配置 [OpenAPI 和混合后端](docs/CONFIGURATION.md)。
+
+下面两次查询使用同一份离线数据。第一条只读会议命中，第二条再读对应的妙记摘要。演示回答中的引用可以追溯到最终决定。
+
+```bash
+sfs --config config.demo.json research "评审会" --sources meetings,minutes --fetch-top 1
+sfs --config config.demo.json ask "评审会" --sources meetings,minutes --fetch-top 1 --fetch-related 1
+```
+
 ## 文档导航
 
 - [快速开始](docs/GETTING_STARTED.md)

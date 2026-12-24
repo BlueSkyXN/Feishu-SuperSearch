@@ -205,13 +205,18 @@ func (s *Server) handle(ctx context.Context, req request) (any, *rpcError) {
 }
 
 func toolResult(value any, isError bool) map[string]any {
-	var b []byte
-	if _, ok := value.(resultView); ok {
-		b, _ = json.Marshal(value)
-	} else {
-		b, _ = json.MarshalIndent(value, "", "  ")
+	// MCP 同时提供 JSON 与兼容旧客户端的文本。复用同一份编码，避免重复序列化、
+	// 深层缩进和把文档 XML 标签转义为多字节的 Unicode 序列。
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		isError = true
+		buf.Reset()
+		_ = enc.Encode(map[string]any{"ok": false, "error": kernel.NewError(kernel.ErrInternal, "工具结果无法编码为 JSON")})
 	}
-	return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}, "structuredContent": value, "isError": isError}
+	raw := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	return map[string]any{"content": []map[string]any{{"type": "text", "text": string(raw)}}, "structuredContent": json.RawMessage(raw), "isError": isError}
 }
 
 func (s *Server) serverInfo() map[string]any {

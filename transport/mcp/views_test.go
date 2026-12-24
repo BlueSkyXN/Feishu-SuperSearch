@@ -218,6 +218,26 @@ func TestResearchDepthAndCompactEvidence(t *testing.T) {
 	}
 }
 
+func TestToolTextUsesSingleLineJSONWithoutEscapingXMLTags(t *testing.T) {
+	xml := "<fragment><p>上线 & 回归</p></fragment>"
+	payload := kernel.Artifact{Chunks: []kernel.ContentChunk{{Text: xml}}}
+	for _, input := range []any{payload, resultView{"artifact": payload}} {
+		result := toolResult(input, false)
+		content := result["content"].([]map[string]any)[0]["text"].(string)
+		if strings.Contains(content, "\n") || !strings.Contains(content, xml) || !json.Valid([]byte(content)) {
+			t.Fatalf("excess formatting or invalid text: %s", content)
+		}
+	}
+}
+
+func TestInvalidToolValueKeepsResponseEncodable(t *testing.T) {
+	v := toolResult(map[string]any{"bad": make(chan int)}, false)
+	b, err := json.Marshal(v)
+	if err != nil || v["isError"] != true || !bytes.Contains(b, []byte(`"type":"internal"`)) {
+		t.Fatalf("result=%s err=%v", b, err)
+	}
+}
+
 func TestCompactFetchKeepsNormalizedContentAndDoesNotEditCache(t *testing.T) {
 	body := strings.Repeat("只保留一份正文", 240)
 	doc := kernel.Artifact{Ref: kernel.ObjectRef{Kind: kernel.KindDocument}, Projection: kernel.ProjectionContent,

@@ -20,6 +20,8 @@ MCP 使用 stdio：
 - stdout：只输出协议消息；
 - stderr：宿主可收集的诊断信息。
 
+工具结果同时提供 `structuredContent` 和 `content[0].text`，后者是同一对象的单行 JSON。客户端按需读取其中一种即可。
+
 不要通过会向 stdout 打日志的 shell 包装器启动 MCP。
 
 `tools/call` 并发执行，最多同时 4 个，响应按 `id` 对应，顺序不保证与请求一致；其他请求按收到的顺序立即应答。发送 `notifications/cancelled`（`params.requestId`）可取消进行中的调用，被取消的调用不再返回响应。
