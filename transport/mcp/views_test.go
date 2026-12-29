@@ -2,14 +2,19 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/larkcli"
 	appcore "github.com/BlueSkyXN/Feishu-SuperSearch/internal/app"
+	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/engine"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/research"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
+	"github.com/BlueSkyXN/Feishu-SuperSearch/provider"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -215,6 +220,66 @@ func TestResearchDepthAndCompactEvidence(t *testing.T) {
 	after, _ := json.Marshal(toolResult(mini, false))
 	if len(after)*2 >= len(before) || strings.Contains(string(after), `"plan_result"`) || strings.Contains(string(after), `"artifact_pack"`) {
 		t.Fatalf("compact view still contains detailed traces: %d vs %d bytes", len(after), len(before))
+	}
+}
+
+type meetingRunner struct{ failures int }
+
+func (r meetingRunner) Run(_ context.Context, spec larkcli.CommandSpec) (larkcli.CommandResult, error) {
+	method := strings.Join(spec.Args[:2], " ")
+	if method != "vc +search" && method != "vc +detail" {
+		return larkcli.CommandResult{}, fmt.Errorf("unexpected command %v", spec.Args)
+	}
+	var meetings []map[string]string
+	for i, id := range []string{"mt_ok", "mt_one", "mt_two"} {
+		item := map[string]string{"meeting_id": id, "topic": "评审"}
+		if method == "vc +detail" && i > 0 && i <= r.failures {
+			item["error"] = "permission denied"
+		}
+		meetings = append(meetings, item)
+	}
+	data, err := json.Marshal(map[string]any{"ok": true, "data": map[string]any{"meetings": meetings}})
+	return larkcli.CommandResult{Stdout: data}, err
+}
+
+func TestCompactResearchIdentifiesFailedMeetings(t *testing.T) {
+	for n := 0; n <= 2; n++ {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			reg := provider.NewRegistry()
+			for _, p := range larkcli.NewProviders(meetingRunner{failures: n}, larkcli.Config{}) {
+				if err := reg.Register(p, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e := engine.New(reg, nil, engine.Config{})
+			defer e.Close()
+			s := New(&appcore.App{Registry: reg, Engine: e})
+			params := json.RawMessage(`{"name":"feishu_research","arguments":{"query":"评审","sources":["meetings"],"fetch_top_k":3,"view":"compact"}}`)
+			v, rpcErr := s.handle(t.Context(), request{JSONRPC: "2.0", Method: "tools/call", Params: params})
+			if rpcErr != nil || v.(map[string]any)["isError"] != false {
+				t.Fatalf("response=%v err=%+v", v, rpcErr)
+			}
+			var out struct {
+				Partial bool `json:"partial"`
+				Errors  map[string]struct {
+					Details struct {
+						Items []kernel.ArtifactResult `json:"items"`
+					} `json:"details"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(v.(map[string]any)["structuredContent"].(json.RawMessage), &out); err != nil {
+				t.Fatal(err)
+			}
+			items := out.Errors["fetch_top"].Details.Items
+			if out.Partial != (n > 0) || len(items) != n {
+				t.Fatalf("want %d object errors, got %+v", n, out)
+			}
+			for i, item := range items {
+				if item.Ref.NativeID != []string{"mt_one", "mt_two"}[i] || item.Ref.CanonicalID == "" || item.Error == nil || item.Error.Type != kernel.ErrMissingScope || item.Artifact != nil {
+					t.Fatalf("wrong object error: %+v", item)
+				}
+			}
+		})
 	}
 }
 

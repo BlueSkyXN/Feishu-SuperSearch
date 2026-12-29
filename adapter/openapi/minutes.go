@@ -139,7 +139,7 @@ func (p *MinutesProvider) Fetch(ctx context.Context, requests []kernel.ProviderF
 		chapters := toMaps(artifactData["minute_chapters"])
 		keywords := findStringValues(artifactData, []string{"keywords", "keyword_list"})
 		if summaryText != "" || len(todos) > 0 || len(chapters) > 0 || len(keywords) > 0 {
-			artifact.Summary = &kernel.NativeSummary{Text: cleanText(summaryText), Todos: todos, Chapters: chapters, Keywords: keywords}
+			artifact.Summary = &kernel.NativeSummary{Text: summaryText, Todos: todos, Chapters: chapters, Keywords: keywords}
 		}
 		if summaryText != "" || len(todos) > 0 {
 			artifact.Projection |= kernel.ProjectionSummary

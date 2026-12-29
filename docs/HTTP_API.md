@@ -276,7 +276,9 @@ curl -sS http://127.0.0.1:3765/v1/research \
 
 每次尝试都记录在 `artifact_pack.related_reads`。`from_id` 和 `to_id` 是对象的 `canonical_id`，可以用 `to_id` 匹配 `evidence_pack.evidence[].source_ref.canonical_id`。缓存命中有 `cached=true`。权限、超时和预算不足等错误保留在对应的 `error` 中，同时返回 `partial` 和告警，已读证据仍可使用。Ask 的这些字段位于 `research` 下。SSE 有实际补读时会在 `evidence` 前发送 `related` 进度事件。
 
-补读妙记仅将摘要和待办交给问答，即使同一会话已缓存完整逐字稿。消息所链接的文档仅提供正文。主计划的一个读取节点有多项错误时，按请求顺序保留在 `plan_result.nodes[节点 ID].error.details.items`，每项包含 `ref` 和 `error`。
+补读妙记仅将摘要和待办交给问答，即使同一会话已缓存完整逐字稿。`native_summary` 的 `quote` 保留详情中的原生摘要。消息补读只跟随当前消息自身的文档链接，文档仅提供正文。
+
+主计划的读取节点按请求顺序将逐项错误保留在 `plan_result.nodes[节点 ID].error.details.items`，每项包含 `ref` 和 `error`。只有一个对象出错时也可以从该列表取得对象 ID，节点仍保留原错误类型和缺失字段等详情。
 
 `budget.max_fetches` 明确给出时是整个流程的上限。省略时，主计划和重排的读取数上限为 `fetch_top_k`，关联补读阶段再增加 `fetch_related` 个名额。所有阶段共用检索截止时间、调用数和字节预算。`plan_result.budget` 包括关联补读的实际消耗。
 

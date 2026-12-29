@@ -214,7 +214,7 @@ sfs fetch --session rs_xxx \
   --projection summary,structure,relations
 ```
 
-Fetch 会合并重复对象和 Projection，并扣除 Session 中已经物化的部分。
+Fetch 会合并同一对象、同一范围的 Projection，并扣除 Session 中已经物化的部分。无 Session 时可以混用原生 ID 和完整引用。若来源支持多种对象类型，请同时指定 `--kind`。
 
 ```bash
 sfs fetch --session rs_xxx --id ID1 --doc-scope outline --max-depth 3

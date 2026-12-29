@@ -67,6 +67,7 @@ func specFor(t *testing.T, source string) SourceSpec {
 // create_time measured with lark-cli 1.0.100 lay 8 hours in the future on a
 // UTC+8 machine.
 func TestFindTimeReadsZonelessTimesAsLocal(t *testing.T) {
+	p := &Provider{spec: specFor(t, "messages")}
 	cases := map[string]time.Time{
 		"2026-07-30 10:05":     time.Date(2026, 7, 30, 10, 5, 0, 0, time.Local),
 		"2026-07-30 10:05:09":  time.Date(2026, 7, 30, 10, 5, 9, 0, time.Local),
@@ -74,9 +75,9 @@ func TestFindTimeReadsZonelessTimesAsLocal(t *testing.T) {
 		"1785400000":           time.Unix(1785400000, 0),
 	}
 	for raw, want := range cases {
-		got := findTime(map[string]any{"create_time": raw}, []string{"create_time"})
+		got := p.itemToCandidate(map[string]any{"create_time": raw}, 1, kernel.Identity{}).Timestamp
 		if got == nil || !got.Equal(want) {
-			t.Fatalf("findTime(%q)=%v want %v", raw, got, want)
+			t.Fatalf("create_time=%q got=%v want %v", raw, got, want)
 		}
 	}
 }
@@ -135,6 +136,18 @@ func TestMessageContextDoesNotUseQuotedChat(t *testing.T) {
 	info, ok := a.Metadata["context"].(map[string]any)
 	if !ok || info["thread_id"] != "omt_root" || info["chat_id"] != nil || info["parent_id"] != nil || len(a.Relations) != 0 {
 		t.Fatalf("quoted context used for root: metadata=%+v relations=%+v", info, a.Relations)
+	}
+}
+
+func TestMessageCandidateDoesNotBorrowQuotedFields(t *testing.T) {
+	p := &Provider{spec: specFor(t, "messages")}
+	item := map[string]any{"quoted": map[string]any{
+		"message_id": "om_quoted", "title": "引用消息", "content": "见文档",
+		"url": "https://example.feishu.cn/docx/other", "create_time": "1760000001",
+	}}
+	c := p.itemToCandidate(item, 1, kernel.Identity{})
+	if c.Ref.NativeID != "" || c.URL != "" || c.Title != "" || c.Snippet != "" || c.Timestamp != nil || c.Projection.Has(kernel.ProjectionContent) {
+		t.Fatalf("borrowed quoted fields: %+v", c)
 	}
 }
 

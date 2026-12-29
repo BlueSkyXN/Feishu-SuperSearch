@@ -545,7 +545,19 @@ func stringValues(value any) []string {
 	return result
 }
 func (p *Provider) itemToCandidate(item map[string]any, rank int, identity kernel.Identity) kernel.Candidate {
-	id := findString(item, p.spec.IDKeys)
+	field := func(keys []string) string {
+		if p.spec.Descriptor.Source != kernel.SourceMessages {
+			return findString(item, keys)
+		}
+		// 候选的 ID 和链接会沿用到正文证据，只读取消息自身的字段及明确的路径（如 sender.name）。
+		for _, key := range keys {
+			if s, ok := stringField(item, key); ok {
+				return s
+			}
+		}
+		return ""
+	}
+	id := field(p.spec.IDKeys)
 	// Some fetch APIs require a compound parent/object identifier. Preserve it
 	// at candidate creation time so a later Fetch can run from ObjectRef alone.
 	switch p.spec.Descriptor.Source {
@@ -558,10 +570,11 @@ func (p *Provider) itemToCandidate(item map[string]any, rank int, identity kerne
 			id = mailboxID + "/" + id
 		}
 	}
-	title := cleanText(findString(item, p.spec.TitleKeys))
-	snippet := cleanText(findString(item, p.spec.SnippetKeys))
-	url := findString(item, p.spec.URLKeys)
-	when := findTime(item, p.spec.TimeKeys)
+	title := cleanText(field(p.spec.TitleKeys))
+	rawSnippet := field(p.spec.SnippetKeys)
+	snippet := cleanText(rawSnippet)
+	url := field(p.spec.URLKeys)
+	when := parseTime(field(p.spec.TimeKeys))
 	kind := p.spec.Descriptor.ObjectKinds[0]
 	availableProjection := p.spec.Descriptor.FetchableProjection
 	if p.spec.Descriptor.Source == kernel.SourceDocs {
@@ -591,7 +604,7 @@ func (p *Provider) itemToCandidate(item map[string]any, rank int, identity kerne
 	if snippet != "" && p.spec.Descriptor.ReturnedProjection.Has(kernel.ProjectionSnippet) {
 		projection |= kernel.ProjectionSnippet
 	}
-	if p.spec.Descriptor.ReturnedProjection.Has(kernel.ProjectionContent) && findString(item, p.spec.SnippetKeys) != "" {
+	if p.spec.Descriptor.ReturnedProjection.Has(kernel.ProjectionContent) && rawSnippet != "" {
 		projection |= kernel.ProjectionContent
 	}
 	if p.spec.Descriptor.ReturnedProjection.Has(kernel.ProjectionContext) && container != nil && container.ID != "" {
@@ -670,14 +683,21 @@ func (p *Provider) parseArtifact(r kernel.ProviderFetchRequest, data any, genera
 		}
 		return a, nil
 	}
-	content := generatedContent
-	if p.spec.Descriptor.Source != kernel.SourceMinutes {
+	var content, msgType string
+	switch p.spec.Descriptor.Source {
+	case kernel.SourceMessages:
+		msg := messageItem(m, r.Ref.NativeID)
+		msgType, _ = msg["msg_type"].(string)
+		content = normalizeContentText(messagectx.Content(msg))
+	case kernel.SourceMinutes:
+		content = generatedContent
+	default:
 		content = extractContentText(data)
 	}
 	if text := strings.TrimSpace(content); text != "" {
 		a.Chunks = []kernel.ContentChunk{{ID: "content", Kind: "text", Text: text}}
 		a.Projection |= kernel.ProjectionContent
-	} else if p.spec.Descriptor.Source == kernel.SourceMessages && findString(m, []string{"msg_type"}) != "" {
+	} else if msgType != "" {
 		// The message body was read but has no text (for example a card that
 		// holds only images). Its content is materialized and empty.
 		a.Projection |= kernel.ProjectionContent
@@ -762,19 +782,20 @@ func readGeneratedTranscript(root string, limit int64) (string, error) {
 func (p *Provider) parseRelations(r kernel.ProviderExpandRequest, data any) []kernel.Relation {
 	m := asMap(data)
 	keys := []string{"minute_token", "doc_token", "document_id", "chat_id", "open_id"}
-	tokens := findAllStrings(m, keys)
+	var tokens map[string][]string
 	seen := map[string]bool{}
 	out := []kernel.Relation{}
 	scope := r.Identity.Normalized().ScopeKey
 	provenance := kernel.Provenance{ProviderID: p.spec.Descriptor.ID, Backend: "lark-cli", Operation: "expand", RetrievedAt: time.Now().UTC()}
 	if p.spec.Descriptor.Source == kernel.SourceMessages {
 		msg := messageItem(m, r.Ref.NativeID)
-		chatID, _ := msg["chat_id"].(string)
-		tokens["chat_id"] = []string{chatID}
-		for _, to := range messagectx.DocumentRefs(msg, extractContentText(msg), scope) {
+		tokens = messageRelationTokens(msg, keys)
+		for _, to := range messagectx.DocumentRefs(msg, normalizeContentText(messagectx.Content(msg)), scope) {
 			seen["message.links_to_document|"+to.NativeID] = true
 			out = append(out, kernel.Relation{From: r.Ref, Type: "message.links_to_document", To: to, Confidence: .95, Provenance: provenance})
 		}
+	} else {
+		tokens = findAllStrings(m, keys)
 	}
 	for _, key := range keys {
 		for _, id := range tokens[key] {
@@ -1010,8 +1031,7 @@ func cleanText(s string) string {
 	return s
 }
 
-func findTime(m map[string]any, keys []string) *time.Time {
-	raw := findString(m, keys)
+func parseTime(raw string) *time.Time {
 	if raw == "" {
 		return nil
 	}
@@ -1080,14 +1100,12 @@ func extractContentText(v any) string {
 	return ""
 }
 
-func normalizeContentText(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return ""
-	}
-	var decoded any
-	if json.Unmarshal([]byte(value), &decoded) != nil {
-		return value
+func normalizeContentText(value any) string {
+	if raw, ok := value.(string); ok {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || json.Unmarshal([]byte(raw), &value) != nil {
+			return raw
+		}
 	}
 	parts := make([]string, 0, 8)
 	var walk func(any)
@@ -1110,13 +1128,14 @@ func normalizeContentText(value string) string {
 			}
 		}
 	}
-	walk(decoded)
+	walk(value)
 	return strings.Join(parts, "\n")
 }
 
 func extractSummary(m map[string]any) *kernel.NativeSummary {
 	var s kernel.NativeSummary
-	s.Text = cleanText(findString(m, []string{"summary", "ai_summary"}))
+	// 详情摘要是引文来源。清理高亮和截断只适用于搜索预览。
+	s.Text = findString(m, []string{"summary", "ai_summary"})
 	if todos := toMapSlice(findAny(m, "todos")); len(todos) > 0 {
 		s.Todos = todos
 	}

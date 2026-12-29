@@ -122,6 +122,37 @@ func messageItem(data map[string]any, id string) map[string]any {
 	return data
 }
 
+// 只读取消息自身的标识和参与人。递归扫描整条消息会把引用、转发或卡片配置中的对象归给它。
+func messageRelationTokens(msg map[string]any, keys []string) map[string][]string {
+	tokens := map[string][]string{}
+	add := func(m map[string]any, key string) {
+		if id, ok := m[key].(string); ok {
+			tokens[key] = append(tokens[key], id)
+		} else if ids, ok := m[key].([]any); ok {
+			for _, value := range ids {
+				if id, ok := value.(string); ok {
+					tokens[key] = append(tokens[key], id)
+				}
+			}
+		}
+	}
+	for _, key := range keys {
+		add(msg, key)
+	}
+	body, content := asMap(msg["body"]), asMap(messagectx.Content(msg))
+	for _, key := range []string{"doc_token", "document_id"} {
+		add(body, key)
+		add(content, key)
+	}
+	add(asMap(msg["sender"]), "open_id")
+	add(asMap(msg["chat_partner"]), "open_id")
+	for _, mention := range toMapSlice(msg["mentions"]) {
+		add(mention, "open_id")
+		add(asMap(mention["id"]), "open_id")
+	}
+	return tokens
+}
+
 func contextMetadata(data map[string]any, ref kernel.ObjectRef) map[string]any {
 	if ref.Source != kernel.SourceMail {
 		return messagectx.Metadata(messageItem(data, ref.NativeID))

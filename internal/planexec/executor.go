@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -485,7 +486,12 @@ func fetchNodeResult(base kernel.NodeResult, batch kernel.ArtifactBatch, err err
 	}
 	base.Error = kernel.DetailFromError(err)
 	if len(failures) == 1 && err == nil {
-		base.Error = failures[0].Error
+		// 保留原有错误类型和缺项详情。复制后再添加对象引用，避免改写共享的逐项错误或循环引用。
+		single := *failures[0].Error
+		single.Details = make(map[string]any)
+		maps.Copy(single.Details, failures[0].Error.Details)
+		single.Details["items"] = failures
+		base.Error = &single
 	} else if len(failures) > 0 {
 		// 节点只有一个 error 字段。逐项保留错误和来源，不重复携带已读正文。
 		details := map[string]any{"items": failures}

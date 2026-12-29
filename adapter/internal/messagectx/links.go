@@ -14,6 +14,17 @@ var (
 	documentPath = regexp.MustCompile(`^/(docx|docs|wiki|sheets|base|file)/([A-Za-z0-9_-]+)/?$`)
 )
 
+// Content 只取当前消息的正文。详情使用 body.content，部分命令直接返回正文或文本字段。
+func Content(message map[string]any) any {
+	body, _ := message["body"].(map[string]any)
+	for _, v := range []any{body["content"], message["content"], body["markdown"], message["markdown"], message["text"]} {
+		if v != nil {
+			return v
+		}
+	}
+	return message["body"]
+}
+
 // DocumentRefs 先分离完整链接再检查域名和路径，避免把其他网站的跳转参数当成飞书文档。
 // 保留首个链接的查询参数和锚点，按对象而不是按 URL 去重。
 func DocumentRefs(message map[string]any, text, scope string) []kernel.ObjectRef {
@@ -21,11 +32,7 @@ func DocumentRefs(message map[string]any, text, scope string) []kernel.ObjectRef
 	seen := map[string]bool{}
 	// 富文本的可见文字只有链接标题，href 单独存放在 a 元素里。
 	// 只解析消息正文中的锚点，不从引用的消息或卡片配置中提取目标。
-	body, _ := message["body"].(map[string]any)
-	content := body["content"]
-	if content == nil {
-		content = message["content"]
-	}
+	content := Content(message)
 	if raw, ok := content.(string); ok && strings.Contains(raw, `"href"`) {
 		var value any
 		if json.Unmarshal([]byte(raw), &value) == nil {

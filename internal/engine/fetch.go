@@ -43,7 +43,7 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 	callCtx, cancel := context.WithDeadline(ctx, budget.Deadline())
 	defer cancel()
 	ss := rec.Snapshot(false)
-	items := prepareFetchItems(req, ss, reusingSession)
+	items := e.prepareFetchItems(req, ss, reusingSession)
 	results := make([]kernel.ArtifactResult, len(items))
 	works := make([]fetchWork, 0, len(items))
 	// fresh holds only what this request newly materialized from providers.
@@ -57,12 +57,6 @@ func (e *Engine) Fetch(ctx context.Context, req kernel.FetchBatchRequest) (kerne
 		if item.err != nil {
 			results[i] = kernel.ArtifactResult{Ref: ref, Error: item.err}
 			continue
-		}
-		if ref.ScopeKey == "" {
-			ref.ScopeKey = req.Identity.ScopeKey
-		}
-		if ref.CanonicalID == "" && ref.NativeID != "" {
-			ref.CanonicalID = kernel.BuildCanonicalID(ref.ScopeKey, ref.Kind, ref.NativeID)
 		}
 		missing := item.Projection
 		if item.Document == nil {
@@ -492,14 +486,17 @@ type preparedFetchItem struct {
 	err *kernel.ErrorDetail
 }
 
-// 先把同一会话里的 canonical_id 和 native_id 解析为同一个对象，再合并投影。
+// 先校验引用并解析已有会话，再为首次读取补齐 canonical_id，按对象和文档范围合并投影。
 // 校验失败的引用单独保留，不能借用另一个引用的身份或缓存结果。
-func prepareFetchItems(req kernel.FetchBatchRequest, snapshot kernel.SessionSnapshot, reusingSession bool) []preparedFetchItem {
+func (e *Engine) prepareFetchItems(req kernel.FetchBatchRequest, snapshot kernel.SessionSnapshot, reusingSession bool) []preparedFetchItem {
 	var refs sessionRefIndex
 	if reusingSession {
 		refs = indexSessionRefs(snapshot)
 	}
-	type fetchKey struct{ id, selection string }
+	type fetchKey struct {
+		id, selection string
+		source        kernel.SourceID
+	}
 	positions := make(map[fetchKey]int, len(req.Items))
 	out := make([]preparedFetchItem, 0, len(req.Items))
 	for _, request := range req.Items {
@@ -519,17 +516,44 @@ func prepareFetchItems(req kernel.FetchBatchRequest, snapshot kernel.SessionSnap
 				item.Ref = known
 			}
 		}
-		if item.err == nil {
-			key := fetchKey{id: objectKey(item.Ref), selection: selectionKey(item.Document)}
-			if pos, ok := positions[key]; ok {
-				out[pos].Projection |= item.Projection
-				continue
-			}
-			positions[key] = len(out)
+		if item.err != nil {
+			out = append(out, item)
+			continue
 		}
+		item.Ref = e.completeFetchRef(item.Ref, req.Identity.ScopeKey)
+		key := fetchKey{id: item.Ref.CanonicalID, selection: selectionKey(item.Document)}
+		pos, found := positions[key]
+		// 引用可省略来源。两个明确且冲突的来源要分别归并、分别校验。
+		if found && item.Ref.Source != "" && out[pos].Ref.Source != "" && out[pos].Ref.Source != item.Ref.Source {
+			key.source = item.Ref.Source
+			pos, found = positions[key]
+		}
+		if found {
+			out[pos].Ref = mergeRef(out[pos].Ref, item.Ref)
+			out[pos].Projection |= item.Projection
+			continue
+		}
+		positions[key] = len(out)
 		out = append(out, item)
 	}
 	return out
+}
+
+func (e *Engine) completeFetchRef(ref kernel.ObjectRef, scope string) kernel.ObjectRef {
+	ref.ScopeKey = scope
+	if ref.CanonicalID != "" || ref.NativeID == "" {
+		return ref
+	}
+	// CLI 的 --kind 可省略。只有后端明确声明唯一对象类型时才能按来源补齐。
+	if ref.Kind == "" {
+		if p, err := e.providerForRef(ref, kernel.OpFetch); err == nil {
+			if kinds := p.Descriptor().ObjectKinds; len(kinds) == 1 {
+				ref.Kind = kinds[0]
+			}
+		}
+	}
+	ref.CanonicalID = kernel.BuildCanonicalID(scope, ref.Kind, ref.NativeID)
+	return ref
 }
 
 func (e *Engine) providerForRef(ref kernel.ObjectRef, op kernel.Operation) (kernel.Provider, error) {

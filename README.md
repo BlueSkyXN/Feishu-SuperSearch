@@ -380,7 +380,7 @@ sfs fetch --session rs_xxx \
 sfs fetch --session rs_xxx --id ID1 --id ID2 --projection content,context
 ```
 
-Fetch 会合并重复对象和 Projection、扣除 session 已缓存 Projection、按 Provider 能力分批，并对并发相同请求做 singleflight。
+Fetch 会合并同一对象、同一范围的 Projection，扣除 session 已缓存的部分，再按 Provider 能力分批。首次读取时混用原生 ID 和完整引用也只占一个读取名额。并发相同请求通过 singleflight 共享一次读取。
 
 只想看文档某个位置时，可按目录、关键词、章节或块范围读取。片段独立返回，不进入全文缓存。
 

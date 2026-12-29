@@ -61,6 +61,8 @@ MCP 使用 stdio：
 
 精简视图的 `budget` 显示实际用量，Ask 中位于 `research.budget`。`calls_used` 统计 Provider 调用次数，`fetches_used` 统计实际向 Provider 请求读取的对象数。命中缓存无需再次调用。一次批量调用可读取多个对象。
 
+Research 的 `compact` 和 `full` 视图在 `errors[节点 ID].details.items` 中列出读取失败或内容缺失的对象。即使只有一项失败，也可以用该项的 `ref` 和 `error` 定位原因并选择重试对象。Ask 对应字段在 `research.errors` 下。
+
 `feishu_fetch` 的精简视图保留 `chunks`、`summary`、消息的 `metadata.context`、文档的引用表和逐项错误。已有正文或摘要时，会从飞书文档、消息和妙记的原始元数据中省略对应内容字段。需要原始卡片、富文本 JSON 或完整元数据时用 `view=full`。同一项可能同时返回 `artifact` 和 `error`，例如妙记有摘要但没有逐字稿，可先用已有证据并说明缺项。
 
 ```json

@@ -36,6 +36,27 @@ func TestFetchNodesKeepEachObjectErrorAndAvailableEvidence(t *testing.T) {
 	}
 }
 
+func TestSingleFetchErrorKeepsRefAndProjectionDetails(t *testing.T) {
+	a := planArtifact(planCandidate("one", kernel.KindMinute).Ref)
+	part := &kernel.ErrorDetail{
+		Type: kernel.ErrVersionIncompatible, Subtype: "partial_projection", Message: "缺少章节",
+		Details: map[string]any{"missing_projection": []string{"structure"}},
+	}
+	node := fetchNodeResult(kernel.NodeResult{}, kernel.ArtifactBatch{Items: []kernel.ArtifactResult{
+		{Ref: a.Ref, Artifact: &a, Error: part},
+	}}, nil)
+	if node.State != kernel.NodePartial || len(node.Artifacts) != 1 || node.Error == nil || node.Error.Type != part.Type || node.Error.Subtype != part.Subtype || node.Error.Details["missing_projection"] == nil {
+		t.Fatalf("lost partial projection or artifact: %+v", node)
+	}
+	items, ok := node.Error.Details["items"].([]kernel.ArtifactResult)
+	if !ok || len(items) != 1 || items[0].Ref != a.Ref || items[0].Error != part || items[0].Artifact != nil {
+		t.Fatalf("missing object or repeated body: %+v", node.Error)
+	}
+	if _, changed := part.Details["items"]; changed {
+		t.Fatal("modified the original provider error")
+	}
+}
+
 func TestExecuteNodeStatefulOperationsAndPartialResults(t *testing.T) {
 	candidate := planCandidate("one", kernel.KindDocument)
 	artifact := planArtifact(candidate.Ref)

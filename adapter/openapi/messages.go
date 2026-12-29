@@ -273,12 +273,7 @@ func messageCandidate(scope, id string, message map[string]any, rank int) kernel
 }
 
 func messageText(message map[string]any) string {
-	value := message["content"]
-	if value == nil {
-		if body := findMap(message, []string{"body"}); body != nil {
-			value = body["content"]
-		}
-	}
+	value := messagectx.Content(message)
 	if text, ok := value.(string); ok {
 		var object any
 		if json.Unmarshal([]byte(text), &object) == nil {

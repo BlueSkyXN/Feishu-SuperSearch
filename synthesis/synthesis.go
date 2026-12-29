@@ -102,7 +102,7 @@ func ExtractEvidence(query string, pack ArtifactPack) EvidencePack {
 	chunkBytes := 0
 	for _, a := range pack.Artifacts {
 		if a.Summary != nil && strings.TrimSpace(a.Summary.Text) != "" {
-			appendEvidence(Evidence{Kind: "native_summary", ClaimType: "summary", Text: a.Summary.Text, SourceRef: a.Ref, Projection: kernel.ProjectionSummary, SourceSpan: SourceSpan{ChunkID: "native_summary"}, Confidence: .95, URL: a.Ref.URL})
+			appendEvidence(Evidence{Kind: "native_summary", ClaimType: "summary", Text: a.Summary.Text, Quote: a.Summary.Text, SourceRef: a.Ref, Projection: kernel.ProjectionSummary, SourceSpan: SourceSpan{ChunkID: "native_summary"}, Confidence: .95, URL: a.Ref.URL})
 		}
 		for _, todo := range summaryTodos(a) {
 			appendEvidence(todo)

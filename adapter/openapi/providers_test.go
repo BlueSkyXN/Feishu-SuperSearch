@@ -71,6 +71,13 @@ func TestMessagesSearchAndFetch(t *testing.T) {
 	}
 }
 
+func TestMessageTextDoesNotUseQuotedBody(t *testing.T) {
+	message := map[string]any{"quoted": map[string]any{"body": map[string]any{"content": "https://example.feishu.cn/docx/other"}}}
+	if text := messageText(message); text != "" {
+		t.Fatalf("used a quoted message as the body: %q", text)
+	}
+}
+
 func TestMessageDocumentRefsDistinguishDocumentsAndStructuredObjects(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -110,15 +117,17 @@ func TestPeopleSearchAndResolve(t *testing.T) {
 }
 
 func TestMinutesSearchAndFetch(t *testing.T) {
+	summary := strings.Repeat("甲", 510) + "\n\n复核  完成，决定延期三天"
+	encoded, _ := json.Marshal(summary)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/open-apis/minutes/v1/minutes/search":
-			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"token":"min1","display_info":"上线评审","meta_data":{"app_link":"https://example.invalid/min1","description":"决定延期"}}]}}`))
+			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"token":"min1","display_info":"上线评审","meta_data":{"app_link":"https://example.invalid/min1","description":` + string(encoded) + `}}]}}`))
 		case "/open-apis/minutes/v1/minutes/min1":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"minute":{"token":"min1","title":"上线评审"}}}`))
 		case "/open-apis/minutes/v1/minutes/min1/artifacts":
-			_, _ = w.Write([]byte(`{"code":0,"data":{"summary":"决定延期三天","minute_todos":[{"content":"补测试"}],"minute_chapters":[{"title":"结论","summary_content":"周四复查"}],"transcript":"测试环境未就绪"}}`))
+			_, _ = w.Write([]byte(`{"code":0,"data":{"summary":` + string(encoded) + `,"minute_todos":[{"content":"补测试"}],"minute_chapters":[{"title":"结论","summary_content":"周四复查"}],"transcript":"测试环境未就绪"}}`))
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
@@ -130,8 +139,11 @@ func TestMinutesSearchAndFetch(t *testing.T) {
 	if err != nil || len(page.Candidates) != 1 || page.Candidates[0].Title != "上线评审" || page.Candidates[0].URL != "https://example.invalid/min1" {
 		t.Fatalf("page=%+v err=%v", page, err)
 	}
+	if page.Candidates[0].Snippet != strings.Repeat("甲", 500)+"…" {
+		t.Fatal("expected a bounded search preview")
+	}
 	artifacts, err := provider.Fetch(context.Background(), []kernel.ProviderFetchRequest{{Ref: page.Candidates[0].Ref, Projection: kernel.ProjectionSummary | kernel.ProjectionContent | kernel.ProjectionStructure}})
-	if err != nil || len(artifacts) != 1 || artifacts[0].Summary == nil || artifacts[0].Summary.Text != "决定延期三天" || len(artifacts[0].Chunks) != 2 || artifacts[0].Chunks[1].Text != "结论\n周四复查" {
+	if err != nil || len(artifacts) != 1 || artifacts[0].Summary == nil || artifacts[0].Summary.Text != summary || len(artifacts[0].Chunks) != 2 || artifacts[0].Chunks[1].Text != "结论\n周四复查" {
 		t.Fatalf("artifacts=%+v err=%v", artifacts, err)
 	}
 }

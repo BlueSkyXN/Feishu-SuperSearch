@@ -427,6 +427,7 @@ components:
         document: {$ref: '#/components/schemas/DocumentSelection'}
     FetchBatchRequest:
       type: object
+      description: References to the same object and document selection share one read, including on the first request without a session.
       required: [items]
       properties:
         session_id: {type: string}
@@ -490,7 +491,7 @@ components:
         kind: {type: string}
         claim_type: {type: string, enum: [fact, summary, decision, action_item]}
         text: {type: string}
-        quote: {type: string}
+        quote: {type: string, description: Native summary evidence quotes the original summary from the fetched detail.}
         source_ref: {$ref: '#/components/schemas/ObjectRef'}
         projection: {$ref: '#/components/schemas/ProjectionSet'}
         source_span: {$ref: '#/components/schemas/SourceSpan'}
@@ -602,7 +603,10 @@ components:
         retryable: {type: boolean}
         provider_id: {type: string}
         source: {$ref: '#/components/schemas/SourceID'}
-        details: {type: object, additionalProperties: true}
+        details:
+          type: object
+          description: Fetch plan nodes report per-object errors in items with ref and error, including when only one item failed.
+          additionalProperties: true
     FilterUsage:
       type: object
       description: Names of conditions used or ignored by this provider. An absent report conveys no information about filter coverage.

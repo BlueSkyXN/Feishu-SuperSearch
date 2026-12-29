@@ -15,6 +15,8 @@ import (
 
 	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/larkcli"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/replay"
+	"github.com/BlueSkyXN/Feishu-SuperSearch/ai/demo"
+	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/ask"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/engine"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/research"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
@@ -67,7 +69,9 @@ func TestScopedDocumentReadsAreIsolatedFromEachOtherAndFullText(t *testing.T) {
 		}
 		return batch
 	}
-	first := fetch("", subset("first"), subset("second"), subset("first"))
+	alias := subset("first")
+	alias.Ref.CanonicalID = kernel.BuildCanonicalID(kernel.Identity{}.Normalized().ScopeKey, ref.Kind, ref.NativeID)
+	first := fetch("", subset("first"), subset("second"), alias)
 	if len(first.Items) != 2 || calls.Load() != 2 || !strings.Contains(first.Items[0].Artifact.Chunks[0].Text, "first") || !strings.Contains(first.Items[1].Artifact.Chunks[0].Text, "second") {
 		t.Fatalf("distinct scopes coalesced or reordered: %+v", first)
 	}
@@ -220,6 +224,67 @@ func TestResearchKeepsMessageBodyWhenChatMetadataIsAbsent(t *testing.T) {
 	}
 }
 
+func TestFirstFetchCoalescesAliasesBeforeBatching(t *testing.T) {
+	native := kernel.ObjectRef{Source: kernel.SourceMessages, Kind: kernel.KindMessage, NativeID: "om_root"}
+	full := native
+	full.ScopeKey = kernel.Identity{Profile: "work"}.Normalized().ScopeKey
+	full.CanonicalID = kernel.BuildCanonicalID(full.ScopeKey, full.Kind, full.NativeID)
+	for _, tc := range []struct {
+		name          string
+		first, second kernel.ObjectRef
+		projection    kernel.ProjectionSet
+		maxFetches    int
+	}{
+		{"mixed", native, full, kernel.ProjectionRelations, 2},
+		{"reversed", full, native, kernel.ProjectionRelations, 2},
+		{"one slot", native, full, kernel.ProjectionRelations, 1},
+		{"same projection", native, full, kernel.ProjectionContent, 1},
+		{"native without kind", kernel.ObjectRef{Source: native.Source, NativeID: native.NativeID}, full, kernel.ProjectionRelations, 1},
+		{"canonical first", kernel.ObjectRef{CanonicalID: full.CanonicalID}, native, kernel.ProjectionRelations, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := cliEngine(t, func(_ context.Context, s larkcli.CommandSpec) (larkcli.CommandResult, error) {
+				return cliResult(`{"items":[{"message_id":"om_root","chat_id":"oc_team","body":{"content":"完整正文"}}]}`)
+			})
+			b, err := e.Fetch(t.Context(), kernel.FetchBatchRequest{
+				Identity: kernel.Identity{Profile: "work"}, Budget: kernel.SearchBudget{MaxFetches: tc.maxFetches},
+				Items: []kernel.FetchRequest{
+					{Ref: tc.first, Projection: kernel.ProjectionContent},
+					{Ref: tc.second, Projection: tc.projection},
+				},
+			})
+			if err != nil || b.Partial || len(b.Items) != 1 || b.Budget.FetchesUsed != 1 || b.Budget.CallsUsed != 1 {
+				t.Fatalf("items=%+v budget=%+v err=%v", b.Items, b.Budget, err)
+			}
+			a := b.Items[0].Artifact
+			if a == nil || a.Ref.CanonicalID != full.CanonicalID || !a.Projection.Has(kernel.ProjectionContent|tc.projection) || len(a.Chunks) != 1 || a.Chunks[0].Text != "完整正文" {
+				t.Fatalf("missing requested data: %+v", a)
+			}
+		})
+	}
+}
+
+func TestFirstFetchKeepsInvalidAliasesSeparate(t *testing.T) {
+	e := cliEngine(t, func(_ context.Context, s larkcli.CommandSpec) (larkcli.CommandResult, error) {
+		return cliResult(`{"items":[{"message_id":"om_root","body":{"content":"正文"}}]}`)
+	})
+	ref := kernel.ObjectRef{Source: kernel.SourceMessages, Kind: kernel.KindMessage, NativeID: "om_root"}
+	foreign, wrongSource, full := ref, ref, ref
+	foreign.ScopeKey = "other"
+	wrongSource.Source = kernel.SourceDocs
+	full.CanonicalID = kernel.BuildCanonicalID(kernel.Identity{}.Normalized().ScopeKey, ref.Kind, ref.NativeID)
+	b, err := e.Fetch(t.Context(), kernel.FetchBatchRequest{Items: []kernel.FetchRequest{
+		{Ref: foreign, Projection: kernel.ProjectionContent},
+		{Ref: wrongSource, Projection: kernel.ProjectionContent},
+		{Ref: ref, Projection: kernel.ProjectionContent},
+		{Ref: full, Projection: kernel.ProjectionRelations},
+	}})
+	if err != nil || !b.Partial || len(b.Items) != 3 || b.Budget.FetchesUsed != 1 || b.Items[2].Artifact == nil ||
+		b.Items[0].Error == nil || b.Items[0].Error.Type != kernel.ErrIdentityRequired || b.Items[1].Error == nil || b.Items[1].Error.Type != kernel.ErrInvalidRequest {
+		t.Fatalf("invalid aliases mixed with valid request: %+v err=%v", b, err)
+	}
+}
+
 func TestFetchCoalescesSessionAliasesBeforeBatching(t *testing.T) {
 	e := cliEngine(t, func(_ context.Context, s larkcli.CommandSpec) (larkcli.CommandResult, error) {
 		if s.Args[0] == "im" {
@@ -250,6 +315,62 @@ func TestFetchCoalescesSessionAliasesBeforeBatching(t *testing.T) {
 	}})
 	if err != nil || !b.Partial || len(b.Items) != 2 || b.Items[0].Error == nil || b.Items[0].Error.Type != kernel.ErrIdentityRequired || !b.Items[1].Cached {
 		t.Fatalf("invalid alias mixed with valid cached result: %+v err=%v", b, err)
+	}
+}
+
+func TestRelatedResearchIgnoresQuotedDocuments(t *testing.T) {
+	const body = "本周核对订单"
+	const linked = body + " https://example.feishu.cn/docx/dox_actual"
+	const quotedURL = "见 https://example.feishu.cn/docx/dox_quoted"
+	for _, tc := range []struct {
+		name, text, field, value string
+		limit, wantReads         int
+	}{
+		{"token", body, "doc_token", "dox_quoted", 1, 0},
+		{"document id", body, "document_id", "dox_quoted", 1, 0},
+		{"content", body, "content", quotedURL, 1, 0},
+		{"markdown", body, "markdown", quotedURL, 1, 0},
+		{"disabled", body, "markdown", quotedURL, 0, 0},
+		{"own link with spare budget", linked, "doc_token", "dox_quoted", 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content, _ := json.Marshal(map[string]string{"text": tc.text})
+			msg, _ := json.Marshal(map[string]any{
+				"message_id": "om_root", "msg_type": "text", "body": map[string]string{"content": string(content)},
+				"quoted": map[string]string{"message_id": "om_other", tc.field: tc.value},
+			})
+			var reads atomic.Int32
+			e := cliEngine(t, func(_ context.Context, s larkcli.CommandSpec) (larkcli.CommandResult, error) {
+				switch s.Args[0] {
+				case "drive":
+					return cliResult(`{"results":[]}`)
+				case "im":
+					return cliResult(`{"messages":[{"message_id":"om_root","content":"本周核对订单","quoted":{"message_id":"om_other","url":"https://example.feishu.cn/docx/dox_quoted"}}]}`)
+				case "api":
+					return cliResult(`{"items":[` + string(msg) + `]}`)
+				case "docs":
+					reads.Add(1)
+					if !slices.Contains(s.Args, "https://example.feishu.cn/docx/dox_actual") {
+						t.Errorf("unexpected document: %v", s.Args)
+					}
+					return cliResult(`{"document":{"content":"周五交付"}}`)
+				}
+				return larkcli.CommandResult{}, fmt.Errorf("unexpected command: %v", s.Args)
+			})
+			r, err := (research.Service{Kernel: e}).Run(t.Context(), research.Request{UserRequest: planner.UserRequest{
+				Query: "订单", Sources: []kernel.SourceID{kernel.SourceMessages, kernel.SourceDocs}, Deep: true, FetchTopK: 1, FetchRelated: tc.limit,
+			}})
+			if err != nil || r.PlanResult.Partial || int(reads.Load()) != tc.wantReads || len(r.ArtifactPack.RelatedReads) != tc.wantReads {
+				t.Fatalf("calls=%d related=%+v err=%v", reads.Load(), r.ArtifactPack.RelatedReads, err)
+			}
+			ev := r.EvidencePack.Evidence
+			if len(ev) != 1+tc.wantReads || ev[0].SourceRef.NativeID != "om_root" || ev[0].Quote != tc.text || ev[0].URL != "" {
+				t.Fatalf("wrong evidence: %+v", ev)
+			}
+			if len(r.ArtifactPack.Artifacts[0].Relations) != tc.wantReads {
+				t.Fatalf("wrong relations: %+v", r.ArtifactPack.Artifacts[0].Relations)
+			}
+		})
 	}
 }
 
@@ -320,6 +441,54 @@ func TestRelatedResearchBatchesMinuteSummariesAndPreservesFailures(t *testing.T)
 	reads := r.ArtifactPack.RelatedReads
 	if err != nil || !r.PlanResult.Partial || calls.Load() != 1 || len(reads) != 2 || reads[0].Error != nil || reads[1].Error == nil || reads[1].Error.Type != kernel.ErrMissingScope || len(r.Warnings) == 0 || r.PlanResult.Budget.CallsUsed != 4 || r.PlanResult.Budget.FetchesUsed != 4 || len(r.EvidencePack.Evidence) != 3 || !strings.Contains(r.Summary, "决定推迟两天") {
 		t.Fatalf("reads=%+v warnings=%v calls=%d budget=%+v evidence=%d err=%v", reads, r.Warnings, calls.Load(), r.PlanResult.Budget, len(r.EvidencePack.Evidence), err)
+	}
+}
+
+func TestRelatedMinuteQuotesOriginalSummary(t *testing.T) {
+	const decision = "。最终决定是周五交付。"
+	summaries := []string{"  首轮  评审\n\n<b>已完成</b>。最终决定是周五交付。\n"}
+	for _, size := range []int{61, 500, 501, 510, 521} {
+		summaries = append(summaries, strings.Repeat("甲", size-len([]rune(decision)))+decision)
+	}
+	for _, original := range summaries {
+		t.Run(fmt.Sprint(len([]rune(original))), func(t *testing.T) {
+			encoded, _ := json.Marshal(original)
+			e := cliEngine(t, func(_ context.Context, s larkcli.CommandSpec) (larkcli.CommandResult, error) {
+				switch strings.Join(s.Args[:2], " ") {
+				case "vc +search":
+					return cliResult(`{"meetings":[{"meeting_id":"m1","topic":"订单评审"}]}`)
+				case "vc +detail":
+					return cliResult(`{"meetings":[{"meeting_id":"m1","topic":"订单评审","minute_token":"obc_one"}]}`)
+				case "minutes +search":
+					return cliResult(`{"minutes":[]}`)
+				case "minutes +detail":
+					return cliResult(`{"minutes":[{"minute_token":"obc_one","artifacts":{"summary":` + string(encoded) + `}}]}`)
+				}
+				return larkcli.CommandResult{}, fmt.Errorf("unexpected command: %v", s.Args)
+			})
+			svc := ask.Service{Research: research.Service{Kernel: e}, Answerer: demo.Answerer{}}
+			result, err := svc.Run(t.Context(), ask.Request{UserRequest: planner.UserRequest{
+				Query: "订单评审", Sources: []kernel.SourceID{kernel.SourceMeetings, kernel.SourceMinutes}, FetchTopK: 1, FetchRelated: 1,
+			}})
+			r := result.Research
+			if err != nil || result.Partial || len(r.ArtifactPack.RelatedReads) != 1 {
+				t.Fatalf("reads=%+v warnings=%v err=%v", r.ArtifactPack.RelatedReads, result.Warnings, err)
+			}
+			for _, ev := range r.EvidencePack.Evidence {
+				if ev.Kind != "native_summary" {
+					continue
+				}
+				if ev.Quote != original || ev.SourceRef.CanonicalID != r.ArtifactPack.RelatedReads[0].ToID {
+					t.Fatalf("wrong summary quote: got %d runes for %s", len([]rune(ev.Quote)), ev.SourceRef.NativeID)
+				}
+				for _, cite := range result.Answer.Citations {
+					if cite.EvidenceID == ev.ID && cite.Quote == original {
+						return
+					}
+				}
+			}
+			t.Fatal("missing verbatim summary citation")
+		})
 	}
 }
 

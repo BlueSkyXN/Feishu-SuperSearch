@@ -2,6 +2,7 @@ package larkcli
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,7 +15,7 @@ func detailRequest(source kernel.SourceID, id string, projection kernel.Projecti
 
 func TestBatchMessagesMatchRequestedIDsWithoutReadingThreads(t *testing.T) {
 	r := &fakeRunner{result: CommandResult{Stdout: []byte(`{"ok":true,"data":{"items":[
-		{"message_id":"om_b","chat_id":"oc_group","msg_type":"text","body":{"content":"{\"text\":\"B\"}"}},
+		{"message_id":"om_b","chat_id":"oc_group","msg_type":"text","body":{"content":"{\"text\":\"B\"}"},"quoted":{"markdown":"其他消息","doc_token":"dox_other"}},
 		{"message_id":"om_other","body":{"content":"other"}},
 		{"message_id":"om_a","chat_id":"oc_group","thread_id":"omt_one","msg_type":"text","body":{"content":"{\"text\":\"A\"}"}}]}}`)}}
 	p := providerForSource(t, r, Config{}, kernel.SourceMessages)
@@ -28,11 +29,32 @@ func TestBatchMessagesMatchRequestedIDsWithoutReadingThreads(t *testing.T) {
 	if artifacts[0].Chunks[0].Text != "A" || artifacts[1].Chunks[0].Text != "B" || artifacts[0].Metadata["context"].(map[string]any)["scope"] != "metadata" {
 		t.Fatalf("invalid pairing or context: %+v", artifacts)
 	}
+	if rels := artifacts[1].Relations; len(rels) != 1 || rels[0].To.NativeID != "oc_group" {
+		t.Fatalf("wrong relations for om_b: %+v", rels)
+	}
 	got := strings.Join(r.last.Args, " ")
 	for _, want := range []string{"--profile work api GET /open-apis/im/v1/messages/mget", `"message_ids":["om_a","om_b"]`, "--as user --format json"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("%q missing %s", got, want)
 		}
+	}
+}
+
+func TestExpandMessageKeepsOnlyItsOwnRelations(t *testing.T) {
+	r := &fakeRunner{result: CommandResult{Stdout: []byte(`{"ok":true,"data":{"items":[{
+		"message_id":"om_root","doc_token":"dox_own","sender":{"open_id":"ou_own"},
+		"body":{"markdown":"当前消息 https://example.feishu.cn/docx/dox_body"},"mentions":[{"id":{"open_id":"ou_mentioned"}}],
+		"quoted":{"doc_token":"dox_other","open_id":"ou_other","markdown":"https://example.feishu.cn/docx/other"}
+	}]}}`)}}
+	p := providerForSource(t, r, Config{}, kernel.SourceMessages)
+	req := detailRequest(kernel.SourceMessages, "om_root", kernel.ProjectionRelations)
+	rels, err := p.Expand(t.Context(), kernel.ProviderExpandRequest{Ref: req.Ref, Identity: req.Identity})
+	var ids []string
+	for _, rel := range rels {
+		ids = append(ids, rel.To.NativeID)
+	}
+	if err != nil || !slices.Equal(ids, []string{"dox_body", "dox_own", "ou_own", "ou_mentioned"}) {
+		t.Fatalf("message relation targets=%v err=%v", ids, err)
 	}
 }
 
