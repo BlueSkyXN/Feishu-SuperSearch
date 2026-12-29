@@ -18,6 +18,9 @@ var (
 func Content(message map[string]any) any {
 	body, _ := message["body"].(map[string]any)
 	for _, v := range []any{body["content"], message["content"], body["markdown"], message["markdown"], message["text"]} {
+		if text, ok := v.(string); ok && strings.TrimSpace(text) == "" {
+			continue
+		}
 		if v != nil {
 			return v
 		}

@@ -123,6 +123,41 @@ func TestMessageFetchAcceptsCardWithoutText(t *testing.T) {
 	}
 }
 
+func TestMessageContentSkipsBlankFieldsWithoutReadingQuotes(t *testing.T) {
+	p := &Provider{spec: specFor(t, "messages")}
+	req := detailRequest(kernel.SourceMessages, "om_root", kernel.ProjectionContent|kernel.ProjectionRelations)
+	const own = "当前消息 https://example.feishu.cn/docx/current"
+	const other = "引用消息 https://example.feishu.cn/docx/other"
+	for _, tc := range []struct {
+		name string
+		msg  map[string]any
+	}{
+		{"empty", map[string]any{"body": map[string]any{"content": "", "markdown": own}}},
+		{"whitespace", map[string]any{"body": map[string]any{"content": " \t\n\u3000", "markdown": own}}},
+		{"content", map[string]any{"body": map[string]any{"content": ""}, "content": own}},
+		{"json", map[string]any{"body": map[string]any{"content": ""}, "content": `{"text":"` + own + `"}`}},
+		{"text", map[string]any{"body": map[string]any{"content": ""}, "content": " ", "markdown": "\t", "text": own}},
+		{"primary", map[string]any{"body": map[string]any{"content": own}, "text": other}},
+		{"structured", map[string]any{"body": map[string]any{"content": map[string]any{"text": own}}, "text": other}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.msg["message_id"], tc.msg["msg_type"] = req.Ref.NativeID, "text"
+			tc.msg["quoted"] = map[string]any{"markdown": other, "doc_token": "other"}
+			a, err := p.parseArtifact(req, tc.msg, "")
+			if err != nil || len(a.Chunks) != 1 || a.Chunks[0].Text != own || len(a.Relations) != 1 || a.Relations[0].To.NativeID != "current" {
+				t.Fatalf("chunks=%+v relations=%+v err=%v", a.Chunks, a.Relations, err)
+			}
+		})
+	}
+	t.Run("only quoted", func(t *testing.T) {
+		msg := map[string]any{"message_id": req.Ref.NativeID, "msg_type": "text", "body": map[string]any{"content": " "}, "quoted": map[string]any{"markdown": other}}
+		a, err := p.parseArtifact(req, msg, "")
+		if err != nil || len(a.Chunks) != 0 || len(a.Relations) != 0 {
+			t.Fatalf("borrowed quoted content: chunks=%+v relations=%+v err=%v", a.Chunks, a.Relations, err)
+		}
+	})
+}
+
 func TestMessageContextDoesNotUseQuotedChat(t *testing.T) {
 	p := &Provider{spec: specFor(t, "messages")}
 	data := map[string]any{"items": []any{map[string]any{
