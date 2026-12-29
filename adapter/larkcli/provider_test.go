@@ -159,6 +159,22 @@ func TestMinuteFetchOperationProbeRequiresIsolatedTranscriptFlags(t *testing.T) 
 	}
 }
 
+func TestMissingThreadCommandOnlyDisablesHistory(t *testing.T) {
+	r := &fakeRunner{results: []CommandResult{
+		{Stdout: []byte("--chat-id --start --end --order --page-size --page-token")},
+		{ExitCode: 1},
+		{Stdout: []byte("--query --page-size --page-token --sender")},
+	}}
+	p := providerForSource(t, r, Config{}, kernel.SourceMessages)
+	p.version = "fixture"
+	if _, err := p.HealthOperation(t.Context(), kernel.OpQuery, kernel.Identity{}); err == nil || kernel.DetailFromError(err).Type != kernel.ErrUnsupported {
+		t.Fatalf("missing thread command ignored: %v", err)
+	}
+	if _, err := p.HealthOperation(t.Context(), kernel.OpSearch, kernel.Identity{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSearchRejectsTruncatedCLIOutput(t *testing.T) {
 	runner := &fakeRunner{result: CommandResult{ExitCode: 0, Stdout: []byte(`{"ok":true}`), StdoutTruncated: true}}
 	docs := providerForSource(t, runner, Config{Executable: "lark-cli"}, kernel.SourceDocs)

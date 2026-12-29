@@ -98,6 +98,18 @@ func BuiltinSpecs() []SourceSpec {
 	}
 	for index := range specs {
 		specs[index].OperationProbes = builtinOperationProbes(specs[index].Descriptor.Source)
+		specs[index].Descriptor.SupportsDocumentSelection = specs[index].Descriptor.Source == kernel.SourceDocs
+		switch specs[index].Descriptor.Source {
+		case kernel.SourceMessages:
+			specs[index].Descriptor.Operations[kernel.OpQuery] = true
+			specs[index].QueryArgs = messageHistoryArgs
+			specs[index].Descriptor.BatchLimits.MaxFetchItems = 50
+		case kernel.SourceMeetings:
+			specs[index].Descriptor.BatchLimits.MaxFetchItems = 50
+		case kernel.SourceMinutes:
+			// +detail 的产物开关对整批生效，转写文件沿用每个对象独立目录。
+			specs[index].Descriptor.BatchLimits = kernel.BatchLimits{MaxFetchItems: 50, SameProjection: true, SingleItemProjection: kernel.ProjectionContent}
+		}
 	}
 	return specs
 }
@@ -108,7 +120,8 @@ func builtinOperationProbes(source kernel.SourceID) map[kernel.Operation]ProbeSp
 	case kernel.SourceDocs:
 		return map[kernel.Operation]ProbeSpec{kernel.OpFetch: {Args: []string{"docs", "+fetch", "--help"}, Flags: []string{"--doc", "--doc-format"}}}
 	case kernel.SourceMessages:
-		return map[kernel.Operation]ProbeSpec{kernel.OpFetch: rawAPI, kernel.OpExpand: rawAPI}
+		return map[kernel.Operation]ProbeSpec{kernel.OpFetch: rawAPI, kernel.OpExpand: rawAPI,
+			kernel.OpQuery: {Args: []string{"im", "+chat-messages-list", "--help"}, Flags: []string{"--chat-id", "--start", "--end", "--order", "--page-size", "--page-token"}}}
 	case kernel.SourceChats, kernel.SourceTasks, kernel.SourceMail:
 		return map[kernel.Operation]ProbeSpec{kernel.OpFetch: rawAPI}
 	case kernel.SourcePeople:
@@ -164,7 +177,26 @@ func addTime(args []string, f kernel.SearchFilters) []string {
 	}
 	return args
 }
+
+func searchFilterUsage(source kernel.SourceID, f kernel.SearchFilters) *kernel.FilterUsage {
+	switch source {
+	case kernel.SourceDocs:
+		return f.Usage("mine", "doc_types", "folder_tokens", "space_ids", "chat_ids", "only_title", "after", "before")
+	case kernel.SourceMessages:
+		return f.Usage("after", "before", "chat_ids", "sender_ids")
+	case kernel.SourceMinutes, kernel.SourceMeetings, kernel.SourceCalendar:
+		return f.Usage("after", "before", "person_ids")
+	case kernel.SourceTasks:
+		return f.Usage("completed", "person_ids")
+	default:
+		return f.Usage()
+	}
+}
+
 func docsSearchArgs(r kernel.ProviderSearchRequest) ([]string, error) {
+	if len(r.Filters.FolderTokens) > 0 && len(r.Filters.SpaceIDs) > 0 {
+		return nil, kernel.NewError(kernel.ErrInvalidRequest, "folder_tokens 和 space_ids 不能同时使用")
+	}
 	a := []string{"drive", "+search", "--query", r.Query}
 	a = commonPage(a, min(r.PageSize, 20), r.Cursor)
 	f := r.Filters
@@ -229,6 +261,9 @@ func minutesSearchArgs(r kernel.ProviderSearchRequest) ([]string, error) {
 func meetingsSearchArgs(r kernel.ProviderSearchRequest) ([]string, error) {
 	a := []string{"vc", "+search", "--query", r.Query}
 	a = commonPage(a, min(r.PageSize, 30), r.Cursor)
+	if len(r.Filters.PersonIDs) > 0 {
+		a = append(a, "--participant-ids", strings.Join(r.Filters.PersonIDs, ","))
+	}
 	return addTime(a, r.Filters), nil
 }
 func calendarSearchArgs(r kernel.ProviderSearchRequest) ([]string, error) {
@@ -269,6 +304,8 @@ func tasksQueryArgs(r kernel.ProviderQueryRequest) ([]string, error) {
 	}
 	if v, ok := boolValue(r.Filter, "completed"); ok {
 		a = append(a, "--completed="+strconv.FormatBool(v))
+	} else if _, present := r.Filter["completed"]; present {
+		return nil, fmt.Errorf("completed 需要布尔值 true 或 false")
 	}
 	if assignee := stringValue(r.Filter, "assignee"); assignee != "" {
 		a = append(a, "--assignee", assignee)
@@ -316,8 +353,12 @@ func sheetsQueryArgs(r kernel.ProviderQueryRequest) ([]string, error) {
 	if sh := stringValue(r.Filter, "sheet_id"); sh != "" {
 		a = append(a, "--sheet-id", sh)
 	}
-	if b, ok := boolValue(r.Filter, "regex"); ok && b {
-		a = append(a, "--regex")
+	if b, ok := boolValue(r.Filter, "regex"); ok {
+		if b {
+			a = append(a, "--regex")
+		}
+	} else if _, present := r.Filter["regex"]; present {
+		return nil, fmt.Errorf("regex 需要布尔值 true 或 false")
 	}
 	if r.Cursor != "" {
 		offset, err := strconv.Atoi(r.Cursor)
@@ -336,6 +377,31 @@ func docsFetchArgs(r kernel.ProviderFetchRequest) ([]string, error) {
 	}
 	if doc == "" {
 		return nil, fmt.Errorf("document ref has no token or URL")
+	}
+	if d := r.Document; d != nil {
+		if err := d.Validate(r.Projection); err != nil {
+			return nil, kernel.NewError(kernel.ErrInvalidRequest, err.Error())
+		}
+		args := []string{"docs", "+fetch", "--doc", doc, "--doc-format", "xml", "--detail", "with-ids", "--scope", d.Scope}
+		if d.Keyword != "" {
+			args = append(args, "--keyword", d.Keyword)
+		}
+		if d.StartBlockID != "" {
+			args = append(args, "--start-block-id", d.StartBlockID)
+		}
+		if d.EndBlockID != "" {
+			args = append(args, "--end-block-id", d.EndBlockID)
+		}
+		if d.ContextBefore > 0 {
+			args = append(args, "--context-before", strconv.Itoa(d.ContextBefore))
+		}
+		if d.ContextAfter > 0 {
+			args = append(args, "--context-after", strconv.Itoa(d.ContextAfter))
+		}
+		if d.MaxDepth != nil {
+			args = append(args, "--max-depth", strconv.Itoa(*d.MaxDepth))
+		}
+		return args, nil
 	}
 	return []string{"docs", "+fetch", "--doc", doc, "--doc-format", "markdown"}, nil
 }
@@ -362,8 +428,14 @@ func personFetchArgs(r kernel.ProviderFetchRequest) ([]string, error) {
 	return []string{"api", "GET", "/open-apis/contact/v3/users/" + id, "--params", params}, nil
 }
 func minutesFetchArgs(r kernel.ProviderFetchRequest) ([]string, error) {
-	a := []string{"minutes", "+detail", "--minute-tokens", r.Ref.NativeID}
-	p := r.Projection
+	if err := validateDetailID(r.Ref.NativeID); err != nil {
+		return nil, err
+	}
+	return minutesDetailArgs(r.Ref.NativeID, r.Projection), nil
+}
+
+func minutesDetailArgs(ids string, p kernel.ProjectionSet) []string {
+	a := []string{"minutes", "+detail", "--minute-tokens", ids}
 	if p.Any(kernel.ProjectionSummary) {
 		a = append(a, "--summary", "--todo")
 	}
@@ -373,9 +445,12 @@ func minutesFetchArgs(r kernel.ProviderFetchRequest) ([]string, error) {
 	if p.Any(kernel.ProjectionContent) {
 		a = append(a, "--transcript")
 	}
-	return a, nil
+	return a
 }
 func meetingFetchArgs(r kernel.ProviderFetchRequest) ([]string, error) {
+	if err := validateDetailID(r.Ref.NativeID); err != nil {
+		return nil, err
+	}
 	return []string{"vc", "+detail", "--meeting-ids", r.Ref.NativeID}, nil
 }
 func calendarFetchArgs(r kernel.ProviderFetchRequest) ([]string, error) {
@@ -431,7 +506,7 @@ func messageFetchArgsAsExpand(r kernel.ProviderExpandRequest) ([]string, error) 
 	return messageFetchArgs(kernel.ProviderFetchRequest{Ref: r.Ref, Projection: kernel.ProjectionContent | kernel.ProjectionRelations, Identity: r.Identity})
 }
 func meetingExpandArgs(r kernel.ProviderExpandRequest) ([]string, error) {
-	return []string{"vc", "+detail", "--meeting-ids", r.Ref.NativeID}, nil
+	return meetingFetchArgs(kernel.ProviderFetchRequest{Ref: r.Ref})
 }
 
 func parseContainerIDs(r kernel.ObjectRef) (string, string) {

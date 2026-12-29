@@ -20,6 +20,7 @@ const (
 	PhasePlanning         Phase = "planning"
 	PhaseRetrieving       Phase = "retrieving"
 	PhaseReranking        Phase = "reranking"
+	PhaseRelated          Phase = "related"
 	PhaseEvidence         Phase = "evidence"
 	PhaseResearchComplete Phase = "research_complete"
 	PhaseAnswering        Phase = "answering"

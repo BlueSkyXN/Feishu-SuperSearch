@@ -325,7 +325,7 @@ func (s *Server) streamPlan(w http.ResponseWriter, r *http.Request, events <-cha
 }
 
 func (s *Server) runResearch(w http.ResponseWriter, r *http.Request) {
-	var req planner.UserRequest
+	req := planner.UserRequest{Deep: true}
 	if !s.decode(w, r, &req) {
 		return
 	}
@@ -335,9 +335,6 @@ func (s *Server) runResearch(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Query) == "" {
 		writeError(w, &kernel.ErrorDetail{Type: kernel.ErrInvalidRequest, Message: "query is required"})
 		return
-	}
-	if !req.Deep {
-		req.Deep = true
 	}
 	service := research.Service{Kernel: s.App.Engine, Planner: s.App.Planner, Reranker: s.App.Reranker}
 	if acceptsEventStream(r) {
@@ -497,7 +494,15 @@ func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	sessions, err := s.App.Engine.Sessions(r.Context(), identity)
+	var sessions any
+	switch r.URL.Query().Get("view") {
+	case "compact":
+		sessions, err = s.App.Engine.SessionSummaries(r.Context(), identity)
+	case "", "full":
+		sessions, err = s.App.Engine.Sessions(r.Context(), identity)
+	default:
+		err = kernel.NewError(kernel.ErrInvalidRequest, "会话 view 请选择 compact 或 full")
+	}
 	if err != nil {
 		writeError(w, err)
 		return
@@ -511,7 +516,15 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	snap, err := s.App.Engine.Session(r.Context(), id, identity)
+	var snap any
+	switch r.URL.Query().Get("view") {
+	case "compact":
+		snap, err = s.App.Engine.SessionOverview(r.Context(), id, identity)
+	case "", "full":
+		snap, err = s.App.Engine.Session(r.Context(), id, identity)
+	default:
+		err = kernel.NewError(kernel.ErrInvalidRequest, "会话 view 请选择 compact 或 full")
+	}
 	if err != nil {
 		writeError(w, err)
 		return

@@ -6,12 +6,115 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/research"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/internal/session"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
+
+func TestCLIResearchShallowAndFilterCoverage(t *testing.T) {
+	t.Setenv("SFS_STORAGE_TYPE", "memory")
+	exec := func(args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if err := run(t.Context(), append([]string{"--backend", "mock"}, args...), &stdout, &stderr); err != nil {
+			t.Fatalf("%v: %v %s", args, err, stderr.String())
+		}
+		return stdout.String()
+	}
+	var r research.Result
+	if err := json.Unmarshal([]byte(exec("--output", "json", "research", "A 项目", "--deep=false")), &r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.CandidatePack.Candidates) == 0 || len(r.ArtifactPack.Artifacts) != 0 || r.PlanResult.Budget.FetchesUsed != 0 {
+		t.Fatalf("unexpected shallow result: %+v", r)
+	}
+	if text := exec("research", "A 项目", "--deep=false", "--sources", "docs"); !strings.Contains(text, "A 项目上线计划") {
+		t.Fatalf("missing candidates: %s", text)
+	}
+	var s kernel.SearchSnapshot
+	if err := json.Unmarshal([]byte(exec("--output", "json", "search", "A 项目", "--sources", "docs", "--person-ids", "ou_a,ou_b", "--sender-ids", "ou_b", "--chat-ids", "oc_test", "--completed=false")), &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Sources) != 1 || s.Sources[0].Filters == nil || !slices.Equal(s.Sources[0].Filters.Ignored, []string{"chat_ids", "completed", "person_ids", "sender_ids"}) {
+		t.Fatalf("filter coverage: %+v", s.Sources)
+	}
+}
+
+func TestWorkflowCLIShowsRelatedSourceAndAvailableEvidence(t *testing.T) {
+	t.Setenv("SFS_STORAGE_TYPE", "memory")
+	for _, command := range []string{"research", "ask"} {
+		for _, limit := range []string{"1", "2"} {
+			var out, ew bytes.Buffer
+			err := run(t.Context(), []string{"--config", "../../config.demo.json", command, "评审会", "--sources", "meetings,minutes", "--fetch-top", "1", "--fetch-related", "1", "--max-fetches", limit}, &out, &ew)
+			text := out.String()
+			if err != nil || !strings.Contains(text, "A 项目上线评审会 → 妙记摘要") || !strings.Contains(text, "读取 "+limit+" 个对象") {
+				t.Fatalf("%s: %v %s", command, err, text)
+			}
+			if limit == "2" {
+				if !strings.Contains(text, "负责人：张三") || !strings.Contains(text, "3 条证据") || strings.Contains(text, "assignee=") {
+					t.Fatalf("missing readable action items: %s", text)
+				}
+			} else if !strings.Contains(text, "未读到") || strings.Contains(text, "最终决策由张三确认") {
+				t.Fatalf("partial result claimed a missing decision: %s", text)
+			}
+		}
+	}
+}
+
+func TestWorkflowCLISharesSearchFiltersAndLimits(t *testing.T) {
+	t.Setenv("SFS_STORAGE_TYPE", "memory")
+	for _, command := range []string{"research", "ask"} {
+		var w, ew bytes.Buffer
+		err := run(t.Context(), []string{"--config", "../../config.demo.json", "--output", "json", command, "项目", "--sources", "tasks", "--person-ids", "ou_a,ou_b", "--completed=false", "--after", "2020-01-01", "--max-fetches", "1", "--max-calls", "4"}, &w, &ew)
+		if err != nil {
+			t.Fatalf("%s: %v %.100s", command, err, ew.String())
+		}
+		var result research.Result
+		if command == "ask" {
+			var body struct {
+				Research research.Result `json:"research"`
+			}
+			if err := json.Unmarshal(w.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			result = body.Research
+		} else if err := json.Unmarshal(w.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		var req kernel.SearchRequest
+		if len(result.Plan.Nodes) == 0 || json.Unmarshal(result.Plan.Nodes[0].Request, &req) != nil || req.Filters.Completed == nil || *req.Filters.Completed || req.Filters.After == nil || !slices.Equal(req.Filters.PersonIDs, []string{"ou_a", "ou_b"}) || result.PlanResult.Budget.MaxCalls != 4 || result.PlanResult.Budget.FetchesUsed != 1 {
+			t.Fatalf("%s filters=%+v budget=%+v", command, req.Filters, result.PlanResult.Budget)
+		}
+	}
+}
+
+func TestCLIQueryPrintsStatusAndCursorWithoutQueryText(t *testing.T) {
+	t.Setenv("SFS_STORAGE_TYPE", "memory")
+	var w, ew bytes.Buffer
+	if err := run(t.Context(), []string{"--backend", "mock", "query", "--source", "tasks", "--limit", "1", "--filter", `{"completed":false}`}, &w, &ew); err != nil {
+		t.Fatal(err)
+	}
+	text := w.String()
+	if strings.Contains(text, "<nil>") || !strings.Contains(text, "--cursor") || !strings.Contains(text, "hits=1") || strings.Contains(text, "raw 0,") {
+		t.Fatalf("query presentation: %s", text)
+	}
+}
+
+func TestWorkflowCLIFollowsSelectedLinks(t *testing.T) {
+	t.Setenv("SFS_STORAGE_TYPE", "memory")
+	for _, command := range []string{"research", "ask"} {
+		var out, ew bytes.Buffer
+		err := run(t.Context(), []string{"--config", "../../config.demo.json", command, "评审会", "--sources", "meetings,minutes", "--fetch-top", "1", "--fetch-related", "1"}, &out, &ew)
+		if err != nil || !strings.Contains(out.String(), "最终决策由张三确认") {
+			t.Fatalf("%s: %v %.180s %.180s", command, err, out.String(), ew.String())
+		}
+	}
+}
 
 func TestIsLoopbackListen(t *testing.T) {
 	tests := []struct {

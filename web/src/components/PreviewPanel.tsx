@@ -8,6 +8,18 @@ interface PreviewPanelProps {
   onClose: () => void;
 }
 
+function todoText(todo: Record<string, unknown>) {
+  const text = [todo.content, todo.text, todo.title].find((v) => typeof v === "string" && v.trim());
+  if (!text) return Object.entries(todo).map(([key, value]) => `${key}: ${String(value)}`).join(" · ");
+  const owners = (Array.isArray(todo.assignees) ? todo.assignees : [todo.assignee])
+    .filter((v): v is string => typeof v === "string" && Boolean(v.trim()));
+  const details: string[] = [];
+  if (owners.length) details.push("负责人：" + owners.join("、"));
+  if (typeof todo.due === "string" && todo.due.trim()) details.push("截止：" + todo.due);
+  if (typeof todo.completed === "boolean") details.push(todo.completed ? "已完成" : "未完成");
+  return String(text) + (details.length ? "（" + details.join("，") + "）" : "");
+}
+
 export function PreviewPanel({ candidate, artifact, error, onClose }: PreviewPanelProps) {
   const href = safeExternalURL(candidate.url || candidate.ref.url);
   return (
@@ -39,7 +51,7 @@ export function PreviewPanel({ candidate, artifact, error, onClose }: PreviewPan
               <h3>待办</h3>
               <ul className="todo-list">
                 {artifact.summary.todos.map((todo, index) => (
-                  <li key={index}>{Object.entries(todo).map(([key, value]) => `${key}: ${String(value)}`).join(" · ")}</li>
+                  <li key={index}>{todoText(todo)}</li>
                 ))}
               </ul>
             </section>
@@ -57,7 +69,7 @@ export function PreviewPanel({ candidate, artifact, error, onClose }: PreviewPan
               </ol>
             </section>
           ) : null}
-          {!artifact.summary?.text && !artifact.chunks?.length ? <p>该对象没有返回可预览的正文。</p> : null}
+          {!artifact.summary?.text && !artifact.summary?.todos?.length && !artifact.chunks?.length ? <p>该对象没有返回可预览的正文。</p> : null}
         </div>
       ) : null}
       {href ? <a className="preview-source-link" href={href} target="_blank" rel="noreferrer">在飞书中打开来源</a> : null}

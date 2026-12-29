@@ -46,6 +46,14 @@ func capabilityProbeNeeded(eng *engine.Engine, larkExecutable string, now time.T
 		}
 		if capability.Descriptor.Backend == "lark-cli" {
 			usesLarkCLI = true
+			// 升级后新增的操作（例如消息历史）需要独立探测，不能沿用旧操作集合的结论。
+			if capability.Error == nil && capability.Operations != nil {
+				for op, enabled := range capability.Descriptor.Operations {
+					if _, known := capability.Operations[op]; enabled && !known {
+						return true
+					}
+				}
+			}
 		}
 	}
 	return usesLarkCLI && executableChangedSince(larkExecutable, oldest)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -340,19 +341,7 @@ func (e *Executor) executeNode(ctx context.Context, plan kernel.RetrievalPlan, n
 		req.SessionID = sessionID
 		req.Budget = plan.Budget
 		batch, err := e.kernel.Fetch(ctx, req)
-		if err != nil && len(batch.Items) == 0 {
-			return failedDetail(node.ID, err), batch.SessionID
-		}
-		for _, it := range batch.Items {
-			if it.Artifact != nil {
-				base.Artifacts = append(base.Artifacts, *it.Artifact)
-			}
-			if it.Error != nil {
-				base.State = kernel.NodePartial
-				base.Error = it.Error
-			}
-		}
-		return base, batch.SessionID
+		return fetchNodeResult(base, batch, err), batch.SessionID
 	case kernel.PlanExpand:
 		var req kernel.ExpandRequest
 		if err := json.Unmarshal(node.Request, &req); err != nil {
@@ -449,7 +438,7 @@ func (e *Executor) executeNode(ctx context.Context, plan kernel.RetrievalPlan, n
 		if err := json.Unmarshal(node.Request, &r); err != nil {
 			return failed(node.ID, err), sessionID
 		}
-		if r.MaxItems <= 0 {
+		if node.MaxItems > 0 && (r.MaxItems <= 0 || node.MaxItems < r.MaxItems) {
 			r.MaxItems = node.MaxItems
 		}
 		if r.MaxItems <= 0 {
@@ -458,16 +447,7 @@ func (e *Executor) executeNode(ctx context.Context, plan kernel.RetrievalPlan, n
 		if r.TopK <= 0 || r.TopK > r.MaxItems {
 			r.TopK = r.MaxItems
 		}
-		// Read the top_k candidates that can be read, asking each only for the
-		// wanted projections it declares available. A candidate with no
-		// available projection (for example a Base found by docs search) or
-		// none of the wanted ones is skipped and the next candidate takes its
-		// place, as in research's rerank refetch.
-		items := []kernel.FetchRequest{}
-		for _, c := range depCandidates(deps) {
-			if len(items) == r.TopK {
-				break
-			}
+		items := fusion.TopFetchItems(depCandidates(deps), r.TopK, func(c kernel.Candidate) kernel.ProjectionSet {
 			p := r.ProjectionByKind[c.Kind]
 			if p == 0 {
 				p = r.DefaultProjection
@@ -475,32 +455,52 @@ func (e *Executor) executeNode(ctx context.Context, plan kernel.RetrievalPlan, n
 			if p == 0 {
 				p = defaultProjection(c.Kind)
 			}
-			if p &= c.AvailableProjection; p == 0 {
-				continue
-			}
-			items = append(items, kernel.FetchRequest{Ref: c.Ref, Projection: p})
-		}
+			return p
+		})
 		if len(items) == 0 {
 			base.State = kernel.NodeEmpty
 			return base, sessionID
 		}
 		batch, err := e.kernel.Fetch(ctx, kernel.FetchBatchRequest{SessionID: sessionID, Identity: plan.Identity, Items: items, Budget: plan.Budget})
-		if err != nil && len(batch.Items) == 0 {
-			return failedDetail(node.ID, err), batch.SessionID
-		}
-		for _, it := range batch.Items {
-			if it.Artifact != nil {
-				base.Artifacts = append(base.Artifacts, *it.Artifact)
-			}
-			if it.Error != nil {
-				base.State = kernel.NodePartial
-				base.Error = it.Error
-			}
-		}
-		return base, batch.SessionID
+		return fetchNodeResult(base, batch, err), batch.SessionID
 	default:
 		return failed(node.ID, fmt.Errorf("unsupported plan op %q", node.Op)), sessionID
 	}
+}
+
+func fetchNodeResult(base kernel.NodeResult, batch kernel.ArtifactBatch, err error) kernel.NodeResult {
+	if err != nil && len(batch.Items) == 0 {
+		return failedDetail(base.NodeID, err)
+	}
+	var failures []kernel.ArtifactResult
+	for _, item := range batch.Items {
+		if item.Artifact != nil {
+			base.Artifacts = append(base.Artifacts, *item.Artifact)
+		}
+		if item.Error != nil {
+			failures = append(failures, kernel.ArtifactResult{Ref: item.Ref, Error: item.Error})
+		}
+	}
+	if batch.Partial || err != nil || len(failures) > 0 {
+		base.State = kernel.NodePartial
+	}
+	base.Error = kernel.DetailFromError(err)
+	if len(failures) == 1 && err == nil {
+		// 保留原有错误类型和缺项详情。复制后再添加对象引用，避免改写共享的逐项错误或循环引用。
+		single := *failures[0].Error
+		single.Details = make(map[string]any)
+		maps.Copy(single.Details, failures[0].Error.Details)
+		single.Details["items"] = failures
+		base.Error = &single
+	} else if len(failures) > 0 {
+		// 节点只有一个 error 字段。逐项保留错误和来源，不重复携带已读正文。
+		details := map[string]any{"items": failures}
+		if err != nil {
+			details["batch_error"] = base.Error
+		}
+		base.Error = &kernel.ErrorDetail{Type: failures[0].Error.Type, Subtype: "partial_fetch", Message: fmt.Sprintf("%d 个对象未完整读取，请查看逐项错误", len(failures)), Details: details}
+	}
+	return base
 }
 
 func maxAttempts(node kernel.PlanNode) int {

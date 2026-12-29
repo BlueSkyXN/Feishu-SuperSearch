@@ -154,6 +154,14 @@ export interface Evidence {
   url?: string;
 }
 
+export interface RelatedRead {
+  from_id: string;
+  relation: "meeting.has_minute" | "message.links_to_document";
+  to_id: string;
+  cached?: boolean;
+  error?: ErrorDetail;
+}
+
 export interface ResearchResult {
   planner: string;
   plan_result: {
@@ -169,6 +177,7 @@ export interface ResearchResult {
   artifact_pack: {
     session_id: string;
     artifacts: Artifact[];
+    related_reads?: RelatedRead[];
   };
   evidence_pack: {
     query: string;
@@ -265,17 +274,25 @@ export interface CapabilitySnapshot {
   providers: ProviderCapability[];
 }
 
-export interface SessionSnapshot {
+export interface SessionSummary {
   id: string;
-  scope_key: string;
   created_at: string;
   expires_at: string;
+  query?: string;
+  candidate_count?: number;
+  artifact_count?: number;
+  // 旧服务端忽略 view，查询和计数从完整会话中读取。
   request?: {
     query?: string;
     sources?: SourceID[];
   };
-  candidates: Candidate[];
-  artifacts: Artifact[];
+  candidates?: Candidate[];
+  latest_search_candidate_ids?: string[] | null;
+}
+
+export interface SessionSnapshot extends SessionSummary {
+  frontiers?: Record<string, Continuation>;
+  artifacts?: Artifact[];
   source_runs: SourceRun[];
 }
 
@@ -289,6 +306,7 @@ export interface WorkspaceResult {
   partial: boolean;
   summary?: string;
   evidence: Evidence[];
+  relatedReads?: RelatedRead[];
   answer?: AskResult["answer"];
   answerer?: string;
   warnings: string[];

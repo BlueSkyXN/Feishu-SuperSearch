@@ -110,7 +110,9 @@ Fetcher 接收批量请求。实现应：
 - 对不存在对象返回 `ErrNotFound`；
 - 对部分失败可返回已完成 Artifact + error。
 
-宿主会负责跨请求 cache、Projection 差集、批次切分与 singleflight。
+宿主会负责跨请求 cache、Projection 差集、批次切分与 singleflight。需要同一批次使用一致读取选项时，设置 `batch_limits.same_projection`。必须隔离处理的内容类型写入 `batch_limits.single_item_projection`。批量响应按对象 ID 匹配，逐项错误放入 `ErrorDetail.details.objects[native_id]`。
+
+支持局部文档读取的 Provider 声明 `supports_document_selection`，按 `ProviderFetchRequest.document` 限定范围，并在 `Artifact.document` 中回传相同的选择条件。内核不会把局部读取和全文合并。支持过滤条件报告的 Provider 用 `CandidatePage.filters` 返回 `applied`、`ignored` 字段名。
 
 批次部分失败时，成功 Artifact 正常返回；聚合 `ErrorDetail.Details["objects"]` 使用 `map[string]any`，按对象 `native_id` 保存各自的 `ErrorDetail`。Kernel 将对应错误分配给缺失的对象；没有逐对象明细时使用批次错误。这些错误和成功 Artifact 可一起录制、回放。
 

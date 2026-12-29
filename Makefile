@@ -43,6 +43,7 @@ docs-check:
 
 api-check:
 	ruby scripts/check-openapi.rb
+	go test ./transport/httpapi -run '^TestHTTPMatchesOpenAPI$$'
 
 workflow-check:
 	ruby scripts/check-workflows.rb

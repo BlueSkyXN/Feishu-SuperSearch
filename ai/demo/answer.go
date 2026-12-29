@@ -35,18 +35,18 @@ func (a Answerer) Answer(ctx context.Context, request ai.AnswerRequest) (ai.Answ
 	}
 	claims := make([]ai.Claim, 0, limit)
 	citations := make([]ai.Citation, 0, limit)
-	lines := []string{"这是离线演示回答，仅用于预览 Evidence、Claim 与 Citation 流程："}
+	lines := []string{"这是离线演示回答，以下内容来自本次检索的证据。"}
 	for _, evidence := range request.EvidencePack.Evidence[:limit] {
-		quote := compact(evidence.Quote)
-		if quote == "" {
-			quote = compact(evidence.Text)
+		text := compact(evidence.Quote)
+		if text == "" || (evidence.ClaimType == "action_item" && strings.TrimSpace(evidence.Text) != "") {
+			text = compact(evidence.Text)
 		}
-		if quote == "" {
+		if text == "" {
 			continue
 		}
-		claim := fmt.Sprintf("%s [%s]", quote, evidence.ID)
+		claim := fmt.Sprintf("%s [%s]", text, evidence.ID)
 		lines = append(lines, "- "+claim)
-		claims = append(claims, ai.Claim{Text: quote, EvidenceIDs: []string{evidence.ID}})
+		claims = append(claims, ai.Claim{Text: text, EvidenceIDs: []string{evidence.ID}})
 		citations = append(citations, ai.Citation{ID: evidence.ID, EvidenceID: evidence.ID, SourceRef: evidence.SourceRef, Quote: evidence.Quote, URL: evidence.URL})
 	}
 	if len(claims) == 0 {

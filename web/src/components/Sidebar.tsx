@@ -1,5 +1,5 @@
 import { formatDate, SOURCE_LABELS, STATUS_LABELS } from "../labels";
-import type { CapabilitySnapshot, HealthSnapshot, SessionSnapshot } from "../types";
+import type { CapabilitySnapshot, HealthSnapshot, SessionSummary } from "../types";
 
 interface RuntimePanelProps {
   health?: HealthSnapshot;
@@ -65,7 +65,7 @@ export function RuntimePanel({ health, capabilities, loading, probing, error, on
 }
 
 interface SessionsPanelProps {
-  sessions: SessionSnapshot[];
+  sessions: SessionSummary[];
   currentID?: string;
   loading: boolean;
   error?: string;
@@ -93,14 +93,14 @@ export function SessionsPanel({ sessions, currentID, loading, error, onRefresh, 
         {sessions.map((session) => (
           <li className={session.id === currentID ? "current" : ""} key={session.id}>
             <button className="session-open" type="button" onClick={() => onOpen(session.id)}>
-              <strong>{session.request?.query || "无标题 Session"}</strong>
-              <span>{formatDate(session.created_at)} · {session.candidates?.length || 0} 个候选</span>
+              <strong>{session.query || session.request?.query || "无标题 Session"}</strong>
+              <span>{formatDate(session.created_at)} · {session.candidate_count ?? session.latest_search_candidate_ids?.length ?? session.candidates?.length ?? 0} 个候选</span>
             </button>
             <button
               className="session-delete"
               type="button"
               onClick={() => onDelete(session.id)}
-              aria-label={`删除 Session：${session.request?.query || session.id}`}
+              aria-label={`删除 Session：${session.query || session.request?.query || session.id}`}
             >
               ×
             </button>

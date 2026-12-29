@@ -17,6 +17,61 @@ import (
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
 
+func TestSQLiteSessionSummariesUseOnlyCurrentScopeAndLatestSearch(t *testing.T) {
+	ctx := t.Context()
+	store, _ := newSQLiteTestStore(t, time.Hour)
+	for i, latest := range [][]string{nil, {}, {"b"}} {
+		r, err := store.Create(ctx, "owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.CreatedAt = r.CreatedAt.Add(time.Duration(i-3) * time.Second)
+		r.Request = &kernel.SearchRequest{Query: fmt.Sprintf("查询%d", i)}
+		r.LatestSearchCandidateIDs = latest
+		for _, id := range []string{"a", "b"} {
+			r.Candidates[id] = kernel.Candidate{Ref: kernel.ObjectRef{CanonicalID: id}}
+		}
+		r.Artifacts["a"] = kernel.Artifact{Chunks: []kernel.ContentChunk{{Text: strings.Repeat("忽略正文", 2048)}}}
+		if err := store.Save(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, err := store.Create(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.db.ExecContext(ctx, "UPDATE sessions SET snapshot_json = ? WHERE id = ?", []byte("invalid"), other.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.ListSummaries(ctx, "owner")
+	if err != nil || len(got) != 3 {
+		t.Fatalf("summaries=%+v err=%v", got, err)
+	}
+	for i, count := range []int{1, 0, 2} {
+		if got[i].Query != fmt.Sprintf("查询%d", 2-i) || got[i].CandidateCount != count || got[i].ArtifactCount != 1 || got[i].CreatedAt.IsZero() || got[i].ExpiresAt.IsZero() {
+			t.Fatalf("summary %d=%+v", i, got[i])
+		}
+	}
+	if all, err := store.ListSummaries(ctx, ""); err != nil || len(all) != 0 {
+		t.Fatalf("empty scope read other sessions: %+v err=%v", all, err)
+	}
+	if _, err = store.ListSummaries(ctx, "other"); err == nil {
+		t.Fatal("malformed row accepted")
+	}
+	if _, err = store.db.ExecContext(ctx, "UPDATE sessions SET scope = ? WHERE id = ?", "wrong", got[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.ListSummaries(ctx, "wrong"); err == nil {
+		t.Fatal("mismatched identity accepted")
+	}
+	if _, err = store.db.ExecContext(ctx, "UPDATE sessions SET expires_at = 1 WHERE id = ?", got[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := store.ListSummaries(ctx, "owner"); err != nil || len(list) != 1 || list[0].ID != got[2].ID {
+		t.Fatalf("expiry: %+v %v", list, err)
+	}
+}
+
 func TestSQLiteStoreCRUD(t *testing.T) {
 	ctx := context.Background()
 	store, _ := newSQLiteTestStore(t, time.Hour)

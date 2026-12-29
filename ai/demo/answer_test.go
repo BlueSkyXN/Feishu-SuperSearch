@@ -23,6 +23,14 @@ func TestAnswerUsesOnlyKnownEvidence(t *testing.T) {
 	}
 }
 
+func TestTodoClaimKeepsOwnerOutsideTheSourceQuote(t *testing.T) {
+	ev := synthesis.Evidence{ID: "ev_todo", ClaimType: "action_item", Quote: "跟进上线", Text: "跟进上线（负责人：李四）"}
+	answer, err := (Answerer{}).Answer(t.Context(), ai.AnswerRequest{EvidencePack: synthesis.EvidencePack{Evidence: []synthesis.Evidence{ev}}})
+	if err != nil || len(answer.Claims) != 1 || len(answer.Citations) != 1 || answer.Claims[0].Text != ev.Text || answer.Citations[0].Quote != ev.Quote {
+		t.Fatalf("answer=%+v err=%v", answer, err)
+	}
+}
+
 func TestAnswerRefusesEmptyEvidenceAndHonorsCancellation(t *testing.T) {
 	answer, err := (Answerer{}).Answer(context.Background(), ai.AnswerRequest{})
 	if err != nil || !answer.Refused || !answer.Partial {

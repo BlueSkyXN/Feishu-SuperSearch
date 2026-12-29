@@ -53,6 +53,7 @@ body {
 
 button,
 textarea,
+select,
 input {
   font: inherit;
 }
@@ -70,6 +71,7 @@ button {
 button:focus-visible,
 a:focus-visible,
 textarea:focus-visible,
+select:focus-visible,
 input:focus-visible,
 summary:focus-visible,
 [tabindex]:focus-visible {
@@ -428,16 +430,21 @@ button:disabled {
 }
 
 .source-selector {
-  position: relative;
+  min-width: 0;
   margin: 22px 0 0;
   padding: 0;
   border: 0;
 }
 
+.source-selector legend {
+  width: 100%;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
 .source-selector-actions {
-  position: absolute;
-  top: -4px;
-  right: 0;
   display: flex;
   gap: 12px;
 }
@@ -551,6 +558,44 @@ button:disabled {
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.read-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+
+.read-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.read-options select {
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-control);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--canvas);
+}
+
+.read-options select:disabled {
+  color: var(--text-muted);
+  background: var(--disabled-surface);
+}
+
+.read-options p {
+  flex-basis: 100%;
+}
+
+.submit-row .primary-button {
+  flex-shrink: 0;
 }
 
 .primary-button,
@@ -810,6 +855,29 @@ button:disabled {
   border-radius: 0 8px 8px 0;
 }
 
+.summary-details {
+  margin-top: 14px;
+}
+
+.summary-details summary {
+  padding: 6px 0;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.summary-details[open] summary {
+  margin-bottom: 8px;
+}
+
+.answer-text a {
+  color: var(--accent);
+  font-size: 13px;
+  white-space: nowrap;
+  text-underline-offset: 3px;
+}
+
 .partial-note {
   color: var(--warning);
   font-size: 12px;
@@ -839,10 +907,10 @@ button:disabled {
 }
 
 .evidence-ids,
-.citation-id,
-.evidence-id {
+.citation-id {
   color: var(--accent);
-  font: 11px/1.5 "Geist Mono", SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
@@ -857,6 +925,17 @@ button:disabled {
   line-height: 1.5;
 }
 
+.evidence-ids {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.evidence-ids a {
+  color: inherit;
+  text-underline-offset: 3px;
+}
+
 .citation-list q {
   overflow-wrap: anywhere;
 }
@@ -864,6 +943,40 @@ button:disabled {
 .citation-list a {
   color: var(--accent);
   text-underline-offset: 3px;
+}
+
+.related-reads {
+  margin: 16px 0 12px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border-radius: 8px;
+  list-style: none;
+  font-size: 13px;
+}
+
+.related-reads li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 3px 0;
+  line-height: 1.6;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.related-reads strong {
+  font-size: 12px;
+}
+
+.related-reads a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+
+.evidence-card:target {
+  border-color: var(--accent);
+  scroll-margin-top: 80px;
 }
 
 .evidence-grid {
@@ -874,6 +987,9 @@ button:disabled {
 }
 
 .evidence-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   padding: 16px;
   background: var(--raised);
   border: 1px solid var(--border-subtle);
@@ -883,15 +999,32 @@ button:disabled {
 .evidence-meta,
 .evidence-card footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
-.evidence-card blockquote {
+.evidence-meta strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.evidence-meta > :last-child {
+  margin-left: auto;
+}
+
+.evidence-card footer {
+  justify-content: space-between;
+  margin-top: auto;
+  font-size: 11px;
+}
+
+.evidence-card blockquote,
+.evidence-todo {
   margin: 14px 0;
   color: var(--text);
   font-size: 14px;
@@ -899,7 +1032,7 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
-.evidence-card footer a {
+.evidence-meta a {
   color: var(--accent);
   font-weight: 500;
   text-underline-offset: 3px;
@@ -1481,6 +1614,7 @@ button:disabled {
   }
 
   .source-chips .source-chip,
+  .read-options select,
   .primary-button,
   .secondary-button,
   .icon-button,
@@ -1495,6 +1629,22 @@ button:disabled {
   .footer-inner {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .read-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .read-options label {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+  }
+
+  .read-options p {
+    grid-column: 1 / -1;
   }
 
   .primary-button {

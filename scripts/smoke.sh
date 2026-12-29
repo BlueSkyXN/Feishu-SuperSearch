@@ -46,3 +46,5 @@ assert research["evidence_pack"]["evidence"], research
 assert plan["result"]["nodes"], plan
 print("Mock CLI smoke test passed.")
 PY
+
+python3 scripts/check-retrieval.py "$BIN"

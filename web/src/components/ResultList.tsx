@@ -4,10 +4,11 @@ import type { Candidate } from "../types";
 interface ResultListProps {
   candidates: Candidate[];
   pendingPreviewID?: string;
+  loading: boolean;
   onPreview: (candidate: Candidate) => void;
 }
 
-export function ResultList({ candidates, pendingPreviewID, onPreview }: ResultListProps) {
+export function ResultList({ candidates, pendingPreviewID, loading, onPreview }: ResultListProps) {
   if (candidates.length === 0) {
     return (
       <div className="empty-state" role="status">
@@ -47,7 +48,7 @@ export function ResultList({ candidates, pendingPreviewID, onPreview }: ResultLi
                     <button
                       className="text-button"
                       type="button"
-                      disabled={pending}
+                      disabled={loading || pending}
                       onClick={() => onPreview(candidate)}
                     >
                       {pending ? "读取中…" : "读取预览"}

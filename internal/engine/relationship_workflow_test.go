@@ -469,6 +469,34 @@ func TestResearchReusesOnlySelectedCachedArtifacts(t *testing.T) {
 	}
 }
 
+func TestRelatedReadsUseCurrentRootsAndReuseOnlySelectedTargets(t *testing.T) {
+	e := newEngine(t)
+	defer e.Close()
+	ctx := t.Context()
+	req := research.Request{UserRequest: planner.UserRequest{Query: "评审会", Deep: true, FetchTopK: 1, FetchRelated: 5, Sources: []kernel.SourceID{kernel.SourceMeetings, kernel.SourceMinutes, kernel.SourceTasks}}}
+	svc := research.Service{Kernel: e}
+	first, err := svc.Run(ctx, req)
+	if err != nil || len(first.ArtifactPack.RelatedReads) != 1 || len(first.ArtifactPack.Artifacts) != 2 || first.PlanResult.Budget.FetchesUsed != 2 {
+		t.Fatalf("expected a single hop to the minute: %+v err=%v", first.ArtifactPack.RelatedReads, err)
+	}
+	svc.Planner = relationTestReusePlanner{first.PlanResult.SessionID}
+	second, err := svc.Run(ctx, req)
+	if err != nil || len(second.ArtifactPack.RelatedReads) != 1 || !second.ArtifactPack.RelatedReads[0].Cached || second.PlanResult.Budget.FetchesUsed != 0 || len(second.EvidencePack.Evidence) != len(first.EvidencePack.Evidence) {
+		t.Fatalf("unexpected cache miss: %+v budget=%+v err=%v", second.ArtifactPack.RelatedReads, second.PlanResult.Budget, err)
+	}
+	req.Query = "new-unmatched-query"
+	empty, err := svc.Run(ctx, req)
+	if err != nil || len(empty.ArtifactPack.RelatedReads) != 0 || len(empty.EvidencePack.Evidence) != 0 || empty.PlanResult.Budget.FetchesUsed != 0 {
+		t.Fatalf("old root leaked: %+v err=%v", empty.ArtifactPack.RelatedReads, err)
+	}
+	req.Query = "项目"
+	req.FetchTopK = 8
+	all, err := svc.Run(ctx, req)
+	if err != nil || len(all.ArtifactPack.RelatedReads) != 0 || len(all.EvidencePack.Evidence) == 0 {
+		t.Fatalf("already selected minute was followed twice: %+v err=%v", all.ArtifactPack.RelatedReads, err)
+	}
+}
+
 func TestAIResearchRepairsDisallowedSource(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -222,6 +222,9 @@ func validateNodeRequest(node kernel.PlanNode) error {
 			if item.Projection.Empty() {
 				return fmt.Errorf("fetch item %d requires a projection", i)
 			}
+			if err := item.Document.Validate(item.Projection); err != nil {
+				return fmt.Errorf("invalid fetch item %d: %w", i, err)
+			}
 		}
 	case kernel.PlanExpand:
 		var request kernel.ExpandRequest

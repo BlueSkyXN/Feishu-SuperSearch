@@ -41,6 +41,7 @@ const (
 	KindDocument   ObjectKind = "document"
 	KindMessage    ObjectKind = "message"
 	KindChat       ObjectKind = "chat"
+	KindThread     ObjectKind = "thread"
 	KindPerson     ObjectKind = "person"
 	KindMinute     ObjectKind = "minute"
 	KindMeeting    ObjectKind = "meeting"
@@ -209,15 +210,16 @@ type Attachment struct {
 }
 
 type Artifact struct {
-	Ref         ObjectRef      `json:"ref"`
-	Projection  ProjectionSet  `json:"projection"`
-	Metadata    map[string]any `json:"metadata,omitempty"`
-	Chunks      []ContentChunk `json:"chunks,omitempty"`
-	Summary     *NativeSummary `json:"summary,omitempty"`
-	Relations   []Relation     `json:"relations,omitempty"`
-	Attachments []Attachment   `json:"attachments,omitempty"`
-	Version     string         `json:"version,omitempty"`
-	Provenance  Provenance     `json:"provenance"`
+	Ref         ObjectRef          `json:"ref"`
+	Document    *DocumentSelection `json:"document,omitempty"`
+	Projection  ProjectionSet      `json:"projection"`
+	Metadata    map[string]any     `json:"metadata,omitempty"`
+	Chunks      []ContentChunk     `json:"chunks,omitempty"`
+	Summary     *NativeSummary     `json:"summary,omitempty"`
+	Relations   []Relation         `json:"relations,omitempty"`
+	Attachments []Attachment       `json:"attachments,omitempty"`
+	Version     string             `json:"version,omitempty"`
+	Provenance  Provenance         `json:"provenance"`
 }
 
 type Relation struct {
@@ -390,6 +392,9 @@ func (r SearchRequest) Validate() error {
 	if r.Limit < 0 || r.LimitPerSource < 0 {
 		return fmt.Errorf("limits must not be negative")
 	}
+	if r.Filters.After != nil && r.Filters.Before != nil && !r.Filters.After.Before(*r.Filters.Before) {
+		return fmt.Errorf("after 必须早于 before")
+	}
 	switch r.Strategy.Profile {
 	case "fast", "balanced", "deep":
 	default:
@@ -433,8 +438,9 @@ type SortSpec struct {
 }
 
 type FetchRequest struct {
-	Ref        ObjectRef     `json:"ref"`
-	Projection ProjectionSet `json:"projection"`
+	Ref        ObjectRef          `json:"ref"`
+	Document   *DocumentSelection `json:"document,omitempty"`
+	Projection ProjectionSet      `json:"projection"`
 }
 
 type FetchBatchRequest struct {
@@ -462,6 +468,7 @@ type ResolveRequest struct {
 }
 
 type SourceRun struct {
+	Filters    *FilterUsage `json:"filters,omitempty"`
 	ProviderID ProviderID   `json:"provider_id"`
 	Source     SourceID     `json:"source"`
 	Status     SourceStatus `json:"status"`

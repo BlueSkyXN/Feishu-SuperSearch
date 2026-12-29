@@ -54,6 +54,13 @@ func New(registry *provider.Registry, store session.Store, cfg Config) *Engine {
 		if err == nil {
 			for _, capability := range snapshot.Providers {
 				engine.capCache[capability.Descriptor.ID] = capability
+				if p, ok := registry.ByID(capability.Descriptor.ID); ok {
+					if restorer, ok := p.(interface {
+						RestoreCapability(kernel.ProviderCapability)
+					}); ok {
+						restorer.RestoreCapability(capability)
+					}
+				}
 				if capability.Error != nil && (capability.Error.Type == kernel.ErrUnsupported || capability.Error.Type == kernel.ErrVersionIncompatible) {
 					_ = registry.SetUnavailable(capability.Descriptor.ID, capability.Error)
 				}
@@ -297,7 +304,10 @@ func (e *Engine) getOrCreateSession(ctx context.Context, id string, identity ker
 func (e *Engine) sessionForIdentity(ctx context.Context, id string, identity kernel.Identity) (*session.Record, error) {
 	rec, err := e.sessions.Get(ctx, id)
 	if err != nil {
-		return nil, err
+		if detail := kernel.DetailFromError(err); detail.Type != kernel.ErrInternal {
+			return nil, detail
+		}
+		return nil, sessionPersistenceError(err, "get_session")
 	}
 	identity = identity.Normalized()
 	if rec.ScopeKey == "" || rec.ScopeKey != identity.ScopeKey {
@@ -348,7 +358,7 @@ func validateProviderOperation(p kernel.Provider, op kernel.Operation, identity 
 func (e *Engine) Sessions(ctx context.Context, identity kernel.Identity) ([]kernel.SessionSnapshot, error) {
 	all, err := e.sessions.List(ctx)
 	if err != nil {
-		return nil, err
+		return nil, sessionPersistenceError(err, "list_sessions")
 	}
 	scope := identity.Normalized().ScopeKey
 	out := make([]kernel.SessionSnapshot, 0, len(all))
@@ -358,6 +368,42 @@ func (e *Engine) Sessions(ctx context.Context, identity kernel.Identity) ([]kern
 		}
 	}
 	return out, nil
+}
+
+func sessionSummary(s kernel.SessionSnapshot) kernel.SessionSummary {
+	out := kernel.SessionSummary{ID: s.ID, CreatedAt: s.CreatedAt, ExpiresAt: s.ExpiresAt, CandidateCount: len(s.Candidates), ArtifactCount: len(s.Artifacts)}
+	if s.Request != nil {
+		out.Query = s.Request.Query
+	}
+	if s.LatestSearchCandidateIDs != nil {
+		out.CandidateCount = len(s.LatestSearchCandidateIDs)
+	}
+	return out
+}
+
+func (e *Engine) SessionSummaries(ctx context.Context, identity kernel.Identity) ([]kernel.SessionSummary, error) {
+	if store, ok := e.sessions.(session.SummaryStore); ok {
+		out, err := store.ListSummaries(ctx, identity.Normalized().ScopeKey)
+		return out, sessionPersistenceError(err, "list_summaries")
+	}
+	snapshots, err := e.Sessions(ctx, identity)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]kernel.SessionSummary, len(snapshots))
+	for i, s := range snapshots {
+		out[i] = sessionSummary(s)
+	}
+	return out, nil
+}
+
+func (e *Engine) SessionOverview(ctx context.Context, id string, identity kernel.Identity) (kernel.SessionOverview, error) {
+	record, err := e.sessionForIdentity(ctx, id, identity)
+	if err != nil {
+		return kernel.SessionOverview{}, err
+	}
+	s := record.Snapshot(false)
+	return kernel.SessionOverview{SessionSummary: sessionSummary(s), Candidates: latestSearchCandidates(s), Frontiers: s.Frontiers, SourceRuns: s.SourceRuns}, nil
 }
 
 // DeleteSession removes a retrieval session and its persisted state.

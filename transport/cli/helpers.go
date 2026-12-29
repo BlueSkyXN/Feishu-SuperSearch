@@ -112,7 +112,11 @@ func PrintJSON(w io.Writer, v any, pretty bool) error {
 
 func PrintSearch(w io.Writer, s kernel.SearchSnapshot) {
 	fmt.Fprintf(w, "Session: %s\nQuery: %s\nResults: %d (raw %d, partial=%v, %d ms)\n\n", s.SessionID, s.Query, len(s.Candidates), s.Stats.RawCandidates, s.Partial, s.Stats.ElapsedMS)
-	for i, c := range s.Candidates {
+	PrintCandidates(w, s.Candidates, s.Sources)
+}
+
+func PrintCandidates(w io.Writer, candidates []kernel.Candidate, sources []kernel.SourceRun) {
+	for i, c := range candidates {
 		title := strings.Join(strings.Fields(c.Title), " ")
 		if title == "" {
 			title = c.Ref.NativeID
@@ -135,12 +139,15 @@ func PrintSearch(w io.Writer, s kernel.SearchSnapshot) {
 			fmt.Fprintf(w, "    %s\n", c.URL)
 		}
 	}
-	if len(s.Sources) > 0 {
+	if len(sources) > 0 {
 		fmt.Fprintln(w, "\nSources:")
-		for _, run := range s.Sources {
+		for _, run := range sources {
 			fmt.Fprintf(w, "  %-10s %-18s hits=%d pages=%d time=%dms", run.Source, run.Status, run.HitCount, run.Pages, run.ElapsedMS)
 			if run.Error != nil {
 				fmt.Fprintf(w, " error=%s", run.Error.Message)
+			}
+			if run.Filters != nil && len(run.Filters.Ignored) > 0 {
+				fmt.Fprintf(w, " 未应用条件=%s", strings.Join(run.Filters.Ignored, ","))
 			}
 			fmt.Fprintln(w)
 		}

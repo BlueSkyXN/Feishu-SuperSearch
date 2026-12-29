@@ -41,6 +41,8 @@ curl --fail --silent --show-error --no-buffer \
   "http://127.0.0.1:$PORT/v1/research" > "$TMP/research.sse"
 
 curl --fail --silent --show-error "http://127.0.0.1:$PORT/" > "$TMP/index.html"
+curl --fail --silent --show-error "http://127.0.0.1:$PORT/v1/sessions?view=compact" > "$TMP/list.json"
+curl --fail --silent --show-error "http://127.0.0.1:$PORT/v1/sessions" > "$TMP/full.json"
 
 python3 - "$TMP" <<'PY'
 import json
@@ -59,5 +61,11 @@ assert "event: retrieval" in stream, stream
 assert stream.count("event: result") == 1, stream
 assert "event: error" not in stream, stream
 assert stream.rfind("event: retrieval") < stream.rfind("event: result"), stream
+history = json.loads((root / "list.json").read_text())["sessions"]
+full = json.loads((root / "full.json").read_text())["sessions"]
+assert {s["id"] for s in history} == {s["id"] for s in full}
+assert all("artifacts" not in s and "candidates" not in s for s in history)
+assert any(s["artifact_count"] > 0 for s in history)
+print("Session list: %d -> %d bytes" % ((root / "full.json").stat().st_size, (root / "list.json").stat().st_size))
 print("HTTP/Web smoke test passed.")
 PY

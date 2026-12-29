@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BlueSkyXN/Feishu-SuperSearch/adapter/internal/docfragment"
 	"github.com/BlueSkyXN/Feishu-SuperSearch/kernel"
 )
 
@@ -25,7 +26,8 @@ func NewDocsProvider(client *Client, userOpenID string) *DocsProvider {
 func (p *DocsProvider) Descriptor() kernel.ProviderDescriptor {
 	return kernel.ProviderDescriptor{
 		ID: "openapi.docs", Source: kernel.SourceDocs, ObjectKinds: []kernel.ObjectKind{kernel.KindDocument, kernel.KindSheet, kernel.KindBase, kernel.KindAttachment},
-		Operations: kernel.OperationSet{kernel.OpSearch: true, kernel.OpFetch: true}, RequiredIdentity: []kernel.IdentityMode{kernel.IdentityUser},
+		SupportsDocumentSelection: true,
+		Operations:                kernel.OperationSet{kernel.OpSearch: true, kernel.OpFetch: true}, RequiredIdentity: []kernel.IdentityMode{kernel.IdentityUser},
 		RequiredScopes: []string{"search:docs:read"}, SearchLimits: kernel.SearchLimits{MaxQueryRunes: 30, MaxPageSize: 20, MaxPages: 5},
 		ReturnedProjection: kernel.ProjectionHead | kernel.ProjectionSnippet, FetchableProjection: kernel.ProjectionStructure | kernel.ProjectionContent, SupportsPagination: true,
 		Backend: "openapi", Version: "oapi-sdk-go/v3:search-v2/doc_wiki+http:docs_ai/v1",
@@ -57,11 +59,36 @@ func (p *DocsProvider) Fetch(ctx context.Context, requests []kernel.ProviderFetc
 		body := map[string]any{
 			"format": "xml",
 			"export_option": map[string]any{
-				"export_block_id":        request.Projection.Has(kernel.ProjectionStructure),
+				"export_block_id":        request.Document != nil || request.Projection.Has(kernel.ProjectionStructure),
 				"export_cite_extra_data": true,
 				"export_style_attrs":     false,
 			},
 			"extra_param": `{"enable_user_cite_reference_map":true,"return_html5_block_data":true}`,
+		}
+		if d := request.Document; d != nil {
+			if err := d.Validate(request.Projection); err != nil {
+				return artifacts, kernel.NewError(kernel.ErrInvalidRequest, err.Error())
+			}
+			opt := map[string]any{"read_mode": d.Scope}
+			if d.Keyword != "" {
+				opt["keyword"] = d.Keyword
+			}
+			if d.StartBlockID != "" {
+				opt["start_block_id"] = d.StartBlockID
+			}
+			if d.EndBlockID != "" {
+				opt["end_block_id"] = d.EndBlockID
+			}
+			if d.ContextBefore > 0 {
+				opt["context_before"] = strconv.Itoa(d.ContextBefore)
+			}
+			if d.ContextAfter > 0 {
+				opt["context_after"] = strconv.Itoa(d.ContextAfter)
+			}
+			if d.MaxDepth != nil {
+				opt["max_depth"] = strconv.Itoa(*d.MaxDepth)
+			}
+			body["read_option"] = opt
 		}
 		data, err := p.client.Call(ctx, http.MethodPost, "/open-apis/docs_ai/v1/documents/"+documentID+"/fetch", body)
 		if err != nil {
@@ -72,8 +99,12 @@ func (p *DocsProvider) Fetch(ctx context.Context, requests []kernel.ProviderFetc
 			document = data
 		}
 		content := findString(document, []string{"content", "xml", "markdown"})
+		if request.Document != nil && !docfragment.Matches(content, request.Document.Scope) {
+			return artifacts, kernel.NewError(kernel.ErrVersionIncompatible, "OpenAPI 没有返回指定范围的文档片段")
+		}
 		projection := request.Projection & (kernel.ProjectionStructure | kernel.ProjectionContent)
 		artifact := kernel.Artifact{Ref: request.Ref, Metadata: map[string]any{}, Version: findString(document, []string{"revision_id", "version"}), Provenance: kernel.Provenance{ProviderID: "openapi.docs", Backend: "openapi", Operation: "fetch", RetrievedAt: time.Now().UTC()}}
+		artifact.Document = request.Document
 		if content != "" {
 			artifact.Chunks = append(artifact.Chunks, kernel.ContentChunk{ID: "document", Kind: "content", Text: content, Start: 0, End: len([]rune(content))})
 			artifact.Projection |= projection
@@ -102,7 +133,9 @@ func (p *DocsProvider) Search(ctx context.Context, req kernel.ProviderSearchRequ
 	if err != nil {
 		return kernel.CandidatePage{}, annotate(err, "openapi.docs", kernel.SourceDocs)
 	}
-	return p.parsePage(data, req.Identity)
+	page, err := p.parsePage(data, req.Identity)
+	page.Filters = req.Filters.Usage("mine", "doc_types", "folder_tokens", "space_ids", "chat_ids", "only_title", "after", "before")
+	return page, err
 }
 
 func (p *DocsProvider) buildRequest(req kernel.ProviderSearchRequest) (map[string]any, error) {
