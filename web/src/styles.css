@@ -1173,6 +1173,9 @@ button:disabled {
 .load-more {
   width: 100%;
   margin-top: 18px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .preview-panel {

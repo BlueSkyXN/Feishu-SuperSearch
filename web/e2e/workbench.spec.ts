@@ -12,7 +12,7 @@ test("桌面端完成搜索、预览、Doctor 与 Session 恢复", async ({ page
   await input.fill("A 项目 延期");
   await input.press("Control+Enter");
   await expect(page.getByText("A 项目上线计划与风险")).toBeVisible();
-  const loadMore = page.getByRole("button", { name: /继续加载 1 个来源的下一页/ });
+  const loadMore = page.getByRole("button", { name: "继续上次搜索，加载任务的下一页" });
   await expect(loadMore).toBeVisible();
   await loadMore.click();
   await expect(page.getByText("A 项目：执行回归测试")).toBeVisible();
