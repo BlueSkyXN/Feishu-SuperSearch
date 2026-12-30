@@ -115,6 +115,21 @@ func TestProviderQueryFetchExpandAndResolve(t *testing.T) {
 	}
 }
 
+func TestMockMessageQueryRejectsScopedHistory(t *testing.T) {
+	p := providerForSource(t, NewProviders(DemoDataset()), kernel.SourceMessages)
+	for _, req := range []kernel.ProviderQueryRequest{
+		{Container: &kernel.ObjectRef{Kind: kernel.KindChat, NativeID: "oc_unrelated"}},
+		{Container: &kernel.ObjectRef{Kind: kernel.KindMessage, NativeID: "om_unrelated"}},
+		{Container: &kernel.ObjectRef{Kind: kernel.KindThread, NativeID: "omt_unrelated"}},
+		{Container: &kernel.ObjectRef{Kind: kernel.KindChat, NativeID: "oc_other"}, Filter: map[string]any{"query": "项目"}},
+	} {
+		page, err := p.Query(t.Context(), req)
+		if err == nil || kernel.DetailFromError(err).Type != kernel.ErrUnsupported || len(page.Candidates) != 0 || page.HasMore || page.NextCursor != "" {
+			t.Errorf("container=%s hits=%d cursor=%q err=%v", req.Container.NativeID, len(page.Candidates), page.NextCursor, err)
+		}
+	}
+}
+
 func TestMockTaskFiltersApplyBeforePagination(t *testing.T) {
 	data := DemoDataset()
 	for _, a := range data.Artifacts {

@@ -108,6 +108,12 @@ func (p *Provider) Search(_ context.Context, r kernel.ProviderSearchRequest) (ke
 	return page, nil
 }
 func (p *Provider) Query(ctx context.Context, r kernel.ProviderQueryRequest) (kernel.CandidatePage, error) {
+	if p.desc.Source == kernel.SourceMessages && r.Container != nil {
+		return kernel.CandidatePage{}, &kernel.ErrorDetail{
+			Type: kernel.ErrUnsupported, ProviderID: p.desc.ID, Source: p.desc.Source,
+			Message: "离线演示不支持按会话或话题读取消息历史", Hint: "请用 search 搜索演示消息",
+		}
+	}
 	query, _ := r.Filter["query"].(string)
 	search := kernel.ProviderSearchRequest{Query: query, Identity: r.Identity, PageSize: r.Limit, Cursor: r.Cursor}
 	if raw, present := r.Filter["completed"]; present && p.desc.Source == kernel.SourceTasks {

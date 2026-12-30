@@ -148,35 +148,58 @@ describe("SuperFeishuSearch web app", () => {
     await waitForBootstrap();
     await user.type(screen.getByLabelText("问题或关键词"), "项目");
     await user.click(screen.getByRole("button", { name: "开始搜索" }));
-    await user.click(await screen.findByRole("button", { name: /继续加载/ }));
+    await user.click(await screen.findByRole("button", { name: /继续上次搜索，加载文档的下一页/ }));
     await user.click(screen.getByRole("button", { name: "取消" }));
     await act(async () => release(response({ ...searchResult, candidates: [{ ...candidate, title: "已取消的下一页" }] })));
     expect(screen.queryByText("已取消的下一页")).not.toBeInTheDocument();
     expect(screen.getByText(candidate.title)).toBeVisible();
     expect(fetch.mock.calls.find(([url]) => url === "/v1/search/continue")?.[1]?.signal?.aborted).toBe(true);
-    expect(screen.getByRole("button", { name: /继续加载/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /继续上次搜索/ })).toBeEnabled();
   });
 
-  it("restores the latest search and its continuation when opening a session", async () => {
+  it("shows and continues only the saved sources with more pages, independently of new search selections", async () => {
     const snapshot = {
       id: "rs_saved", created_at: "2026-07-30T00:00:00Z", request: { query: "已保存的查询" },
       candidates: [candidate, { ...candidate, title: "上次遗留对象", ref: { ...candidate.ref, canonical_id: "older" } }],
       latest_search_candidate_ids: [candidate.ref.canonical_id],
-      frontiers: { docs: { source: "docs", cursor: "next", has_more: true } },
+      frontiers: {
+        docs: { source: "docs", cursor: "unused", has_more: false },
+        minutes: { source: "minutes", cursor: "", has_more: true },
+        // 游标由后端解释，非空字符串按原值保留。
+        messages: { source: "messages", cursor: "0", has_more: true },
+        tasks: { source: "tasks", cursor: "  ", has_more: true },
+      },
     };
-    installFetchRouter({
+    const fetch = installFetchRouter({
       "GET /v1/sessions?view=compact": { sessions: [{ id: snapshot.id, created_at:snapshot.created_at, query:snapshot.request.query, candidate_count:1 }] },
       "GET /v1/sessions/rs_saved?view=compact": snapshot,
-      "POST /v1/search/continue": { ...searchResult, candidates: [{ ...candidate, title: "已恢复的下一页" }] },
+      "POST /v1/search/continue": {
+        ...searchResult,
+        candidates: [{ ...candidate, title: "已恢复的下一页" }],
+        continuations: [{ source: "minutes", cursor: "", has_more: true }],
+      },
+      "POST /v1/search": searchResult,
     });
     const user = userEvent.setup();
     render(<App />);
     await waitForBootstrap();
+    await user.click(screen.getByLabelText("消息"));
     await user.click(await screen.findByRole("button", { name: /^已保存的查询/ }));
     expect(await screen.findByText(candidate.title)).toBeVisible();
     expect(screen.queryByText("上次遗留对象")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /继续加载 1 个来源/ }));
+    expect(screen.getByRole("group", { name: "新搜索的来源" })).toBeVisible();
+    expect(screen.getByLabelText("文档")).toBeChecked();
+    expect(screen.getByLabelText("消息")).not.toBeChecked();
+    const next = screen.getByRole("button", { name: "继续上次搜索，加载消息、任务的下一页" });
+    expect(next).toBeVisible();
+    next.focus();
+    await user.keyboard("{Enter}");
     expect(await screen.findByText("已恢复的下一页")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /继续上次搜索/ })).not.toBeInTheDocument();
+    const body = (path: string) => JSON.parse(String(fetch.mock.calls.find(([url]) => url === path)?.[1]?.body));
+    expect(body("/v1/search/continue")).toEqual({ session_id: snapshot.id, sources: ["messages", "tasks"], max_additional_pages: 1 });
+    await user.click(screen.getByRole("button", { name: "开始搜索" }));
+    expect(body("/v1/search").sources).toEqual(["docs"]);
   });
 
   it("renders Research evidence with a source citation", async () => {

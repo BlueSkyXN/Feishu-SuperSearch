@@ -21,10 +21,15 @@ Planner、LLM、SKILL、MCP 与 Web 位于内核外层。内核本身不依赖 L
 
 已知对象、只需执行一次飞书操作时，可以直接用官方 `lark-cli`。要从多个来源找证据，例如从评审会找到妙记中的决议，再核对群里提到的计划文档，可以用 `sfs` 统一搜索、排序和补读。`--backend larkcli` 会调用本机的 `lark-cli`，沿用所选身份和权限。`sfs` 负责检索会话、预算和引用。也可以用 `mock` 离线体验，或单独配置 [OpenAPI 和混合后端](docs/CONFIGURATION.md)。
 
-下面两次查询使用同一份离线数据。第一条只读会议命中，第二条再读对应的妙记摘要。演示回答中的引用可以追溯到最终决定。
+使用 v1.1.0 发布包即可离线检索评审会。下面的命令只读取命中的会议：
 
 ```bash
 sfs --config config.demo.json research "评审会" --sources meetings,minutes --fetch-top 1
+```
+
+要补读关联的妙记摘要，并通过回答中的引用核对最终决定，请使用当前源码构建的 `sfs`。v1.1.0 发布包不支持 `--fetch-related`。
+
+```bash
 sfs --config config.demo.json ask "评审会" --sources meetings,minutes --fetch-top 1 --fetch-related 1
 ```
 
@@ -334,7 +339,7 @@ sfs continue --session rs_xxx --sources messages,docs --pages 1
 
 ### 6.3 Query
 
-已知话题或消息 ID 时，可通过 `lark-cli` 后端读取实际回复。会话的时间范围和翻页方式见 [CLI 参考](docs/CLI_REFERENCE.md#7-query)。
+已知话题或消息 ID 时，可通过 `lark-cli` 后端读取实际回复。会话的时间范围和翻页方式见 [CLI 参考](docs/CLI_REFERENCE.md#7-query)。离线 `mock` 可用 `search` 搜索演示消息，不支持按会话或话题读取消息历史。
 
 ```bash
 sfs query --source messages --container-kind message --container-id om_example --limit 10

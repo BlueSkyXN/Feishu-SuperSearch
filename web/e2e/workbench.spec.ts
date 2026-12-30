@@ -12,7 +12,7 @@ test("桌面端完成搜索、预览、Doctor 与 Session 恢复", async ({ page
   await input.fill("A 项目 延期");
   await input.press("Control+Enter");
   await expect(page.getByText("A 项目上线计划与风险")).toBeVisible();
-  const loadMore = page.getByRole("button", { name: /继续加载 1 个来源的下一页/ });
+  const loadMore = page.getByRole("button", { name: "继续上次搜索，加载任务的下一页" });
   await expect(loadMore).toBeVisible();
   await loadMore.click();
   await expect(page.getByText("A 项目：执行回归测试")).toBeVisible();
@@ -133,6 +133,36 @@ test("390x844 键盘流程无横向溢出", async ({ page }) => {
   expect(layout.clientWidth).toBe(390);
   expect(layout.scrollWidth).toBe(390);
   expect(layout.overflow).toEqual([]);
+});
+
+test("从历史逆向或正向 Tab 到续页按钮时，页头不遮挡来源", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const saved = { id: "rs_saved", query: "上次的项目讨论", created_at: "2026-07-30T00:00:00Z" };
+  await page.route("**/v1/sessions?view=compact", (route) => route.fulfill({
+    json: { sessions: [saved, { ...saved, id: "rs_other", query: "其他搜索" }] },
+  }));
+  await page.route("**/v1/sessions/rs_saved?view=compact", (route) => route.fulfill({
+    json: { ...saved, candidates: [], frontiers: { messages: { source: "messages", cursor: "next", has_more: true } } },
+  }));
+  await page.goto("/");
+  await page.getByRole("button", { name: /^上次的项目讨论/ }).click();
+  const next = page.getByRole("button", { name: "继续上次搜索，加载消息的下一页" });
+  await expect(next).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  const checkFocus = async () => {
+    await expect(next).toBeFocused();
+    await expect.poll(() => next.evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      return rect.top >= document.querySelector(".app-header")!.getBoundingClientRect().bottom && rect.bottom <= window.innerHeight;
+    })).toBe(true);
+  };
+  // 从历史记录依次经过刷新、Provider 列表和 Doctor，回到续页按钮。
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+Tab");
+  await checkFocus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await checkFocus();
 });
 
 test("深色模式保持语义层级与无障碍", async ({ page }) => {

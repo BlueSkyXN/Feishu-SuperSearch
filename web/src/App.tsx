@@ -270,13 +270,13 @@ export default function App() {
     }
   }
 
+  const continuationSources = result?.continuations.filter((item) => item.has_more && item.cursor).map((item) => item.source) ?? [];
+
   async function continueSearch() {
-    if (!result?.sessionID) return;
-    const sources = result.continuations.filter((item) => item.has_more).map((item) => item.source);
-    if (sources.length === 0) return;
+    if (!result?.sessionID || continuationSources.length === 0) return;
     const controller = beginRequest();
     try {
-      const response = await api.continueSearch(result.sessionID, sources, controller.signal);
+      const response = await api.continueSearch(result.sessionID, continuationSources, controller.signal);
       controller.signal.throwIfAborted();
       setResult({
         ...result,
@@ -373,7 +373,6 @@ export default function App() {
     }
   }
 
-  const continuationCount = result?.continuations.filter((item) => item.has_more).length || 0;
   const resultsHeading = result ? `${MODE_LABELS[result.mode]}结果` : "检索结果";
 
   return (
@@ -451,7 +450,7 @@ export default function App() {
 
               <fieldset className="source-selector" aria-labelledby="source-label">
                 <legend>
-                  <span id="source-label">搜索来源</span>
+                  <span id="source-label">{continuationSources.length > 0 ? "新搜索的来源" : "搜索来源"}</span>
                   <span className="source-selector-actions">
                     <button type="button" onClick={() => setSelectedSources(new Set(searchableSources))}>选择全部</button>
                     <button type="button" onClick={() => setSelectedSources(new Set())}>清空</button>
@@ -533,9 +532,9 @@ export default function App() {
               </div>
             </div>
             <ResultList candidates={result?.candidates || []} pendingPreviewID={pendingPreviewID} loading={loading} onPreview={openPreview} />
-            {continuationCount > 0 ? (
+            {continuationSources.length > 0 ? (
               <button className="secondary-button load-more" type="button" onClick={continueSearch} disabled={loading}>
-                继续加载 {continuationCount} 个来源的下一页
+                继续上次搜索，加载{continuationSources.map((source) => SOURCE_LABELS[source] || source).join("、")}的下一页
               </button>
             ) : null}
           </section>

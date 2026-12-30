@@ -403,13 +403,22 @@ func cmdQuery(ctx context.Context, a *appcore.App, id kernel.Identity, format st
 	limit := fs.Int("limit", 50, "结果上限")
 	cursor := fs.String("cursor", "", "继续对象内查询的 cursor")
 	sid := fs.String("session", "", "session id")
-	containerID := fs.String("container-id", "", "容器 native/canonical id，例如 app_token/table_id")
+	containerID := fs.String("container-id", "", "容器 native/canonical ID，例如 oc_example 或 app_token/table_id。读取消息历史时必填")
 	containerKind := fs.String("container-kind", "", "容器类型，例如 chat、message、thread、base_table 或 sheet")
 	if err := fs.Parse(interspersed(args, nil)); err != nil {
 		return err
 	}
 	if *source == "" {
 		return fmt.Errorf("query requires --source")
+	}
+	containerSelected := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "container-id" || f.Name == "container-kind" {
+			containerSelected = true
+		}
+	})
+	if kernel.SourceID(*source) == kernel.SourceMessages && containerSelected && strings.TrimSpace(*containerID) == "" {
+		return commandError{err: kernel.NewError(kernel.ErrInvalidRequest, "读取消息历史时，请用 --container-id 指定会话、消息或话题 ID"), code: 2}
 	}
 	filter := map[string]any{}
 	if err := json.Unmarshal([]byte(*filterJSON), &filter); err != nil {
