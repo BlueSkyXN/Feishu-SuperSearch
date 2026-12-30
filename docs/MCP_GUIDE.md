@@ -91,7 +91,9 @@ feishu_search
 
 ### 多跳对象
 
-已知需要核对会议决议或消息中的文档时，`feishu_research` 和 `feishu_ask` 可用 `fetch_related` 自动补读一跳。默认 0，开启时可选 1–5。只读本轮已选会议对应的妙记摘要、已选消息关联的文档正文。显式来源和总预算仍有效；有筛选条件时仅补读本轮候选中的目标。
+已知需要核对会议决议或消息中的文档时，`feishu_research` 和 `feishu_ask` 可用 `fetch_related` 自动补读一跳。默认 0，开启时可选 1–5。补读本轮已选会议关联的妙记时，只用摘要和待办生成证据。补读已选消息关联的文档时，使用文档正文。显式来源和总预算仍有效；有筛选条件时仅补读本轮候选中的目标。
+
+补读关联妙记时，`lark-cli` 请求摘要和待办。如果由 OpenAPI 读取妙记（例如在 `hybrid` 模式下），接口还可能返回章节和逐字稿。即使这些内容没有用于生成证据，本地保存的检索会话中仍可能包含它们。默认存储为 SQLite。
 
 ```json
 {"query":"评审会","sources":["meetings","minutes"],"fetch_top_k":1,"fetch_related":1,"view":"compact"}
