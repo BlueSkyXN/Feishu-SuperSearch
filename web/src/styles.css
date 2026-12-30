@@ -1173,6 +1173,7 @@ button:disabled {
 .load-more {
   width: 100%;
   margin-top: 18px;
+  scroll-margin-block: 80px 8px;
   word-break: keep-all;
   overflow-wrap: anywhere;
   text-wrap: balance;

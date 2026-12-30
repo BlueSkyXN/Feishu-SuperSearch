@@ -270,7 +270,7 @@ export default function App() {
     }
   }
 
-  const continuationSources = result?.continuations.filter((item) => item.has_more).map((item) => item.source) ?? [];
+  const continuationSources = result?.continuations.filter((item) => item.has_more && item.cursor).map((item) => item.source) ?? [];
 
   async function continueSearch() {
     if (!result?.sessionID || continuationSources.length === 0) return;

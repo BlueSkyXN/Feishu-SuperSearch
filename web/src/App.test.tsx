@@ -163,15 +163,21 @@ describe("SuperFeishuSearch web app", () => {
       candidates: [candidate, { ...candidate, title: "上次遗留对象", ref: { ...candidate.ref, canonical_id: "older" } }],
       latest_search_candidate_ids: [candidate.ref.canonical_id],
       frontiers: {
-        docs: { source: "docs", cursor: "", has_more: false },
-        messages: { source: "messages", cursor: "next", has_more: true },
-        tasks: { source: "tasks", cursor: "more", has_more: true },
+        docs: { source: "docs", cursor: "unused", has_more: false },
+        minutes: { source: "minutes", cursor: "", has_more: true },
+        // 游标由后端解释，非空字符串按原值保留。
+        messages: { source: "messages", cursor: "0", has_more: true },
+        tasks: { source: "tasks", cursor: "  ", has_more: true },
       },
     };
     const fetch = installFetchRouter({
       "GET /v1/sessions?view=compact": { sessions: [{ id: snapshot.id, created_at:snapshot.created_at, query:snapshot.request.query, candidate_count:1 }] },
       "GET /v1/sessions/rs_saved?view=compact": snapshot,
-      "POST /v1/search/continue": { ...searchResult, candidates: [{ ...candidate, title: "已恢复的下一页" }] },
+      "POST /v1/search/continue": {
+        ...searchResult,
+        candidates: [{ ...candidate, title: "已恢复的下一页" }],
+        continuations: [{ source: "minutes", cursor: "", has_more: true }],
+      },
       "POST /v1/search": searchResult,
     });
     const user = userEvent.setup();
