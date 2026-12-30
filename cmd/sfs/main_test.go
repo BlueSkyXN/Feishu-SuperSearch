@@ -93,6 +93,33 @@ func TestWorkflowCLISharesSearchFiltersAndLimits(t *testing.T) {
 	}
 }
 
+func TestCLIMessageQueryKeepsContainerSelection(t *testing.T) {
+	t.Setenv("SFS_STORAGE_TYPE", "memory")
+	args := []string{"--backend", "mock", "--output", "json", "query", "--source", "messages", "--filter", `{"query":"项目"}`}
+	for _, tc := range []struct {
+		flags []string
+		want  kernel.ErrorType
+	}{
+		{nil, ""},
+		{[]string{"--container-kind", "chat"}, kernel.ErrInvalidRequest},
+		{[]string{"--container-kind", "chat", "--container-id", ""}, kernel.ErrInvalidRequest},
+		{[]string{"--container-kind=thread", "--container-id=  "}, kernel.ErrInvalidRequest},
+		{[]string{"--container-id="}, kernel.ErrInvalidRequest},
+		{[]string{"--container-kind", "chat", "--container-id", "oc_example"}, kernel.ErrUnsupported},
+		{[]string{"--container-id", "feishu:other:chat:oc_example"}, kernel.ErrIdentityRequired},
+	} {
+		var out, ew bytes.Buffer
+		err := run(t.Context(), append(args, tc.flags...), &out, &ew)
+		if tc.want == "" {
+			if err != nil || !strings.Contains(out.String(), "om_demo_delay") {
+				t.Fatalf("keyword query failed: %v %s", err, out.String())
+			}
+		} else if err == nil || kernel.DetailFromError(err).Type != tc.want || out.Len() != 0 {
+			t.Errorf("flags=%q: want %s and no results, got err=%v stdout=%d bytes", tc.flags, tc.want, err, out.Len())
+		}
+	}
+}
+
 func TestCLIQueryPrintsStatusAndCursorWithoutQueryText(t *testing.T) {
 	t.Setenv("SFS_STORAGE_TYPE", "memory")
 	var w, ew bytes.Buffer
